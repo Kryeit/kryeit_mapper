@@ -22,7 +22,9 @@ A high-performance, non-main-thread-blocking 3D Minecraft Overworld map pipeline
 
 ## Documentation & Attribution
 
+- Feature roadmap (including dynamic contraption/airship/train rendering): [docs/ROADMAP.md](docs/ROADMAP.md)
 - Architecture & format overview: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- Dynamic voxel bodies (`KT1d`) design (Aeronautics/Sable sublevels, Create trains & contraptions): [docs/DYNAMIC_BODIES_ARCHITECTURE.md](docs/DYNAMIC_BODIES_ARCHITECTURE.md)
 - Contributing & PR guidelines: [CONTRIBUTING.md](CONTRIBUTING.md)
 - License: [MIT](LICENSE)
-- Third-party attributions (BlueMap / BlueColored & Kryeit Spectrum): [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- Third-party attributions (BlueMap / BlueColored, Quicksand OFL, & Kryeit Spectrum): [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

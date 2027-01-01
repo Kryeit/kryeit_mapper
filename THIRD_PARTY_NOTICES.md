@@ -37,6 +37,12 @@ Source: https://github.com/BlueMap-Minecraft/BlueMap
 
 ---
 
+## Quicksand Font (SIL Open Font License 1.1)
+
+The `Quicksand` font bundled with BlueMap's webapp UI (designed by Andrew Paglinawan & Thomas Jockin) is licensed under the **SIL Open Font License (OFL) 1.1**.
+
+---
+
 ## Kryeit Spectrum
 
 The packed binary region tile design (`KT1r` full-detail and `KT1f` far-LOD formats), custom zero-Three.js WebGL2 packed-quad rendering architecture, and Create connected-texture (CTM) rules are based on **Kryeit Spectrum**.
