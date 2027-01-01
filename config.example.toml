@@ -1,0 +1,28 @@
+# Copy to `config.toml` (git-ignored) and adjust paths for your local environment.
+# All values can also be supplied via CLI flags or KRYEIT_MAPPER_* environment variables.
+
+[paths]
+# Path to a Minecraft world directory containing `region/`, `level.dat`, and optional `datapacks/`
+world = "/path/to/minecraft/world"
+
+# Path to directory containing server/client mod JARs (supports recursive META-INF/jarjar)
+mods = "/path/to/minecraft/mods"
+
+# Path to local Minecraft 1.21.1 client JAR for vanilla blockstates, models, and textures
+vanilla_jar = "/path/to/minecraft-1.21.1-client.jar"
+
+# Optional BlueMap `world.conf` for importing static marker sets and cave-culling defaults
+world_conf = "/path/to/world.conf"
+
+# Directory where packed KT1r / KT1f / KT1b region tiles are written and served from
+out = "./packed_out"
+
+[cull]
+enabled = true
+remove_caves_below_y = 55
+skylight_threshold = 0
+cave_detection_ocean_floor = -5
+
+[server]
+bind = "127.0.0.1:8080"
+web_dir = "./web"

@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust:
+    name: Rust fmt, clippy & tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check if Cargo.toml exists
+        id: check_cargo
+        run: |
+          if [ -f Cargo.toml ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Cargo.toml not present yet (initial scaffold); skipping Rust checks."
+          fi
+
+      - name: Install Rust toolchain
+        if: steps.check_cargo.outputs.exists == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & target
+        if: steps.check_cargo.outputs.exists == 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        if: steps.check_cargo.outputs.exists == 'true'
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        if: steps.check_cargo.outputs.exists == 'true'
+        run: RUSTFLAGS="-D warnings" cargo clippy --all-targets -- -D warnings
+
+      - name: Unit & synthetic integration tests
+        if: steps.check_cargo.outputs.exists == 'true'
+        run: cargo test --all-targets
+
+  hygiene:
+    name: Secret & binary asset hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure no copyrighted JARs, worlds, or local absolute paths are committed
+        run: |
+          set -euo pipefail
+          if git ls-files '*.jar' '*.mca' '*.kt1r' '*.kt1f' '*.kt1b' 'alternate_regen_system_card.html' | grep -q .; then
+            echo "ERROR: Forbidden binary/world/system-card files are tracked in git!"
+            git ls-files '*.jar' '*.mca' '*.kt1r' '*.kt1f' '*.kt1b' 'alternate_regen_system_card.html'
+            exit 1
+          fi
+          if git grep -nE '(/home/|/var/home/|/Users/)[^/[:space:]]+/' -- ':!.github/workflows/ci.yml' ':!config.example.toml'; then
+            echo "ERROR: Hardcoded local user paths found in tracked files!"
+            exit 1
+          fi
+          echo "Hygiene checks passed."
