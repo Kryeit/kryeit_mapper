@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kryeit Spectrum — BlueMap UI Standalone Test Harness</title>
+  <link rel="icon" href="./assets/poi.svg">
+  <link rel="stylesheet" href="./bluemap-ui.css">
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #10151c;
+    }
+    #mock-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+    }
+    #mock-canvas:active {
+      cursor: grabbing;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="mock-canvas" tabindex="0" aria-label="Mock 3D Overworld Map"></canvas>
+
+  <script type="module">
+    import {
+      MockEngineAdapter,
+      createKryeitMapUI,
+      parseBlueMapHash,
+      formatBlueMapHash,
+      parseBlueMapConf,
+    } from './index.js';
+
+    // Sample third-party Kryeit extension demonstrating zero-edit extensibility
+    const CreateTrainsDemoPlugin = {
+      id: 'kryeit.demo-trains',
+      name: 'Create Trains Demo',
+      version: '0.1.0',
+      author: 'Kryeit Community',
+      description: 'Sample live train overlay proving zero-edit UI extensibility.',
+      setup(ctx) {
+        const trains = [
+          {
+            id: 'trains:express-1',
+            setId: 'create-trains',
+            label: 'Brass Express #1',
+            x: -85,
+            y: 72,
+            z: 210,
+            speed: '14.2 m/s',
+            nextStop: 'Central Station',
+          },
+        ];
+
+        ctx.registerMarkerProvider({
+          id: 'create-trains-provider',
+          getMarkerSets: () => [{
+            id: 'create-trains',
+            label: 'Create Trains',
+            toggleable: true,
+            visible: true,
+            markers: trains,
+          }],
+          renderPopup(marker, container) {
+            const dl = document.createElement('dl');
+            dl.className = 'bm-popup-kv';
+            dl.innerHTML = `
+              <dt>Speed</dt><dd>${marker.speed}</dd>
+              <dt>Next Stop</dt><dd>${marker.nextStop}</dd>
+              <dt>Coords</dt><dd>${marker.x}, ${marker.y}, ${marker.z}</dd>
+            `;
+            container.appendChild(dl);
+          },
+          getActions: () => [{
+            label: 'Track Train',
+            run: m => ctx.notify(`Tracking ${m.label}`, 'ok'),
+          }],
+        });
+
+        ctx.registerMenuPage({
+          id: 'create-trains',
+          parentId: 'main',
+          label: 'Create Trains',
+          icon: 'train',
+          order: 35,
+          badge: String(trains.length),
+          render(container) {
+            const p = document.createElement('p');
+            p.style.fontSize = '0.88em';
+            p.textContent = 'Active Create trains streaming live on Kryeit:';
+            container.appendChild(p);
+            for (const t of trains) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'simple-button';
+              btn.textContent = `${t.label} → ${t.nextStop} (${t.speed})`;
+              btn.addEventListener('click', () => ctx.engine.flyTo({ x: t.x, y: t.y, z: t.z, distance: 140 }));
+              container.appendChild(btn);
+            }
+          },
+        });
+
+        ctx.registerStatusWidget({
+          id: 'trains-count',
+          order: 20,
+          render(container) {
+            container.textContent = `Trains: ${trains.length}`;
+          },
+        });
+
+        ctx.registerControlBarItem({
+          id: 'demo.trains-btn',
+          order: 30,
+          title: 'Open Create Trains',
+          icon: 'train',
+          onClick: () => ctx.openMenu('create-trains'),
+        });
+
+        ctx.registerSetting('demoTrains', {
+          id: 'showTracks',
+          sectionTitle: 'Create Trains',
+          sectionOrder: 40,
+          label: 'Show Track Lines',
+          type: 'toggle',
+          defaultValue: true,
+        });
+
+        ctx.registerContextAction({
+          id: 'demo.nearest-train',
+          label: 'Jump to Brass Express #1',
+          icon: 'train',
+          group: 'demo',
+          order: 80,
+          run: () => {
+            const t = trains[0];
+            ctx.engine.flyTo({ x: t.x, y: t.y, z: t.z, distance: 150 });
+          },
+        });
+
+        ctx.registerShortcut('KeyT', {
+          description: 'Open Create Trains panel',
+          category: 'Create Trains',
+          handler: () => ctx.openMenu('create-trains'),
+        });
+      },
+    };
+
+    const canvas = document.getElementById('mock-canvas');
+    const engine = new MockEngineAdapter({ canvas });
+    const ui = createKryeitMapUI({
+      engine,
+      theme: 'dark',
+      builtinExtensions: true,
+      extensions: [CreateTrainsDemoPlugin],
+    });
+
+    window.__UI_TEST_HARNESS__ = {
+      engine,
+      ui,
+      host: ui.host,
+      parseBlueMapHash,
+      formatBlueMapHash,
+      parseBlueMapConf,
+    };
+  </script>
+</body>
+</html>
