@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::assets::AssetStore;
 use crate::biome::BiomeRegistry;
+use crate::bodies::{bodies_json, read_body};
 use crate::cull::CaveCullConfig;
 use crate::live::{LiveConfig, LiveState};
 use crate::markers::WorldConf;
@@ -133,7 +134,7 @@ pub fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in bytes {
         h ^= b as u64;
@@ -1086,6 +1087,36 @@ fn dispatch_request(
     if is_get_or_head && path == "/api/regions" {
         let list = state.region_summaries();
         return send_json(writer, 200, &json!(list), is_head, close);
+    }
+
+    if is_get_or_head && path == "/api/bodies" {
+        let list = state.config.out_dir.as_deref().map(bodies_json);
+        let val = json!({ "bodies": list.unwrap_or_else(|| json!([])) });
+        return send_json(writer, 200, &val, is_head, close);
+    }
+
+    if is_get_or_head && path.starts_with("/bodies/") {
+        let hash = path["/bodies/".len()..].strip_suffix(".kt1d");
+        let out_dir = state.config.out_dir.as_deref();
+        return match out_dir.zip(hash).and_then(|(dir, h)| read_body(dir, h)) {
+            // The name is the hash of what is in it, so it never changes.
+            Some(bytes) => send_bytes(
+                writer,
+                200,
+                "application/octet-stream",
+                &bytes,
+                &[("Cache-Control", "public, max-age=31536000, immutable")],
+                is_head,
+                close,
+            ),
+            None => send_json(
+                writer,
+                404,
+                &json!({"error": "body not found", "path": path}),
+                is_head,
+                close,
+            ),
+        };
     }
 
     if is_get_or_head && path == "/api/biomes" {

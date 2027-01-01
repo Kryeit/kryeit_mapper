@@ -261,7 +261,7 @@ pub fn far_occupancy_weight(state: &str) -> f32 {
     }
 }
 
-fn write_deflate_part(out: &mut Vec<u8>, raw: &[u8]) -> Result<(), PackError> {
+pub(crate) fn write_deflate_part(out: &mut Vec<u8>, raw: &[u8]) -> Result<(), PackError> {
     let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
     enc.write_all(raw)?;
     let compressed = enc.finish()?;

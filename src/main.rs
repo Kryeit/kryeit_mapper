@@ -10,6 +10,7 @@ use rayon::prelude::*;
 
 use kryeit_mapper::assets::AssetStore;
 use kryeit_mapper::biome::BiomeRegistry;
+use kryeit_mapper::bodies::pack_bodies;
 use kryeit_mapper::cull::CaveCullConfig;
 use kryeit_mapper::live::LiveConfig;
 use kryeit_mapper::markers::WorldConf;
@@ -488,6 +489,12 @@ fn run_pack(
             args.out.display()
         )
     })?;
+
+    let bodies = pack_bodies(&world_dir, &args.out)
+        .with_context(|| format!("failed writing ships to {}", args.out.display()))?;
+    if !bodies.is_empty() {
+        println!("Packed {} ship(s).", bodies.len());
+    }
 
     let elapsed_s = total_t0.elapsed().as_secs_f64();
     let out_mb = total_out_bytes.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);

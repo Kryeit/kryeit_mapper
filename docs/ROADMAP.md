@@ -69,6 +69,7 @@ Separates immutable, content-addressed voxel geometry (`.kt1d`, ~10–80 KB per 
 - [ ] **Phase 3A — Create Aeronautics / Sable Sublevels (Airships & Floating Vehicles):**
   - Disk-driven extraction from `world/sublevels/` (`*.slvlr` / `*.slvls`) into content-addressed `.kt1d`.
   - 6-DOF rigid-body pose streaming (`pos`, `quat`, `vel`, `angVel`) at `0.5–1 Hz` with persisted last-known poses so parked/unloaded vessels remain visible.
+  - *Early draft done (`src/bodies.rs`):* parked ships are packed by `pack` and drawn where they were last saved, at their real angle. They refresh on the next pack and page reload. Live poses, and parts drawn by block entity renderers (propeller blades, ropes), are still open.
 - [ ] **Phase 3B — Create Trains & Steam 'n' Rails:**
   - Carriage voxel + Copycat disguise extraction from `world/data/create_tracks.dat`.
   - Track-constrained dual-bogey motion (`bogeyA`, `bogeyB`, `speed`), Steam 'n' Rails extended bogey spans, track network overlays, and live train signal states via a UI plugin.

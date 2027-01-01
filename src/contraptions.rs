@@ -211,37 +211,37 @@ fn place(region: &mut RegionData, block: ContraptionBlock) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::nbt::{ChunkData, ChunkSection};
     use flate2::{write::ZlibEncoder, Compression};
     use std::io::Write;
 
-    // Just enough of an NBT writer to build an entity file.
-    fn name(tag: u8, key: &str) -> Vec<u8> {
+    // Just enough of an NBT writer to build a test file.
+    pub(crate) fn name(tag: u8, key: &str) -> Vec<u8> {
         let mut o = vec![tag];
         o.extend((key.len() as u16).to_be_bytes());
         o.extend(key.as_bytes());
         o
     }
-    fn string(key: &str, v: &str) -> Vec<u8> {
+    pub(crate) fn string(key: &str, v: &str) -> Vec<u8> {
         let mut o = name(8, key);
         o.extend((v.len() as u16).to_be_bytes());
         o.extend(v.as_bytes());
         o
     }
-    fn compound(key: &str, body: &[Vec<u8>]) -> Vec<u8> {
+    pub(crate) fn compound(key: &str, body: &[Vec<u8>]) -> Vec<u8> {
         [name(10, key), body.concat(), vec![0]].concat()
     }
     /// Each item is a payload; compounds come as their fields plus the closing 0.
-    fn list(key: &str, tag: u8, items: &[Vec<u8>]) -> Vec<u8> {
+    pub(crate) fn list(key: &str, tag: u8, items: &[Vec<u8>]) -> Vec<u8> {
         let mut o = name(9, key);
         o.push(tag);
         o.extend((items.len() as i32).to_be_bytes());
         o.extend(items.concat());
         o
     }
-    fn item(body: &[Vec<u8>]) -> Vec<u8> {
+    pub(crate) fn item(body: &[Vec<u8>]) -> Vec<u8> {
         [body.concat(), vec![0]].concat()
     }
     fn block(pos: [i64; 3], state: i32, data: Option<Vec<u8>>) -> Vec<u8> {
