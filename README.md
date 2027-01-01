@@ -22,7 +22,7 @@ A high-performance, non-main-thread-blocking 3D Minecraft Overworld map pipeline
 
 ## Documentation & Attribution
 
-- Feature roadmap (including dynamic contraption/airship/train rendering): [docs/ROADMAP.md](docs/ROADMAP.md)
+- Release roadmap (Phase 1 server deployment through dynamic contraption rendering): [docs/ROADMAP.md](docs/ROADMAP.md)
 - Architecture & format overview: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - Dynamic voxel bodies (`KT1d`) design (Aeronautics/Sable sublevels, Create trains & contraptions): [docs/DYNAMIC_BODIES_ARCHITECTURE.md](docs/DYNAMIC_BODIES_ARCHITECTURE.md)
 - Contributing & PR guidelines: [CONTRIBUTING.md](CONTRIBUTING.md)
