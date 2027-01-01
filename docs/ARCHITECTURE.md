@@ -25,3 +25,17 @@
    - Streams `KT1r` around the camera and `KT1f` for the surrounding horizon so GPU memory and draw calls stay bounded across 10,000+ regions.
 4. **Extensible BlueMap-Based UI (`web/ui/`):**
    - Mirrors BlueMap's familiar UX (MIT-attributed) through a decoupled `MapEngineAdapter` and `window.KryeitMapUI` plugin registry for drop-in panels, control-bar items, marker providers, settings, status widgets, and context-menu actions.
+
+## Claims, Tracks & Trains
+
+Server side in Rust (`/api/claims`, `/api/players`, `/api/tracks`, `/api/models`, `/api/trains`), drawn by `web/ui/extensions/live/` through `renderer.overlays`.
+
+| Data | Source | Setting |
+| --- | --- | --- |
+| Claims, posts, border, players | BlueMap's `live/` marker files | `KRYEIT_MAPPER_BLUEMAP_LIVE`: a folder or an `http://` address |
+| Tracks, stations, signals | `world/data/create_tracks.dat`, read only when the file changes | none, found in the world folder |
+| Moving trains, models | `POST /api/live/{trains,models,tracks?d=}` with `Authorization: Bearer <key>` | `KRYEIT_MAPPER_LIVE_KEY`; without it posting is off |
+
+- `create_tracks.dat` only changes when the world saves, so moving trains need the "Kryeit Trains" server mod (set its `url` to `http://host/api/live/`).
+- Trains are boxes, and the walls of full-height claims rise when a claim is clicked.
+- An overlay is an object with any of `tick(now)`, `scene(...)` (drawn with depth) and `paint(...)` (drawn last). One that throws is dropped, so it can't stop the map.

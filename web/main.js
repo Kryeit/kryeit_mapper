@@ -127,8 +127,11 @@ class App {
 
     this.markerSetsCount = setsCount;
     this.markerCount = totalMarkers;
-    this.borderBounds = borderBounds;
-    this.renderer.setBorder(borderBounds, this.showBorder);
+    // without one in the markers, the border that came with /api/claims stays
+    if (borderBounds) {
+      this.borderBounds = borderBounds;
+      this.renderer.setBorder(borderBounds, this.showBorder);
+    }
     this.adapter.setRawMarkers(raw);
     this.syncDebug();
   }

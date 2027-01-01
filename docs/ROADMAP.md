@@ -53,6 +53,7 @@ Consolidated release plan for `kryeit_mapper`, tracking completed foundations, a
   - Live player positions, heads, and follow-player camera tracking.
   - GriefDefender claim polygons, boundaries, and inspection popups.
   - Dynamic Telepost network, shops / Stock Market overlays, and live world-border sync.
+  - *Done in the `kryeit.live` UI extension:* claims with trust lists, teleposts, players and the world border, read from BlueMap's live marker files. Shops and a feed of our own are still open.
 - [ ] **Multi-dimension support:**
   - **The Nether:** Same `KT1r`/`KT1f`/`KT1b` pipeline with configurable ceiling/roof Y-slice culling.
   - **The End:** Full-dimension packing with End structure/gateway markers and seamless switching in the `Maps` menu.
@@ -71,6 +72,7 @@ Separates immutable, content-addressed voxel geometry (`.kt1d`, ~10–80 KB per 
 - [ ] **Phase 3B — Create Trains & Steam 'n' Rails:**
   - Carriage voxel + Copycat disguise extraction from `world/data/create_tracks.dat`.
   - Track-constrained dual-bogey motion (`bogeyA`, `bogeyB`, `speed`), Steam 'n' Rails extended bogey spans, track network overlays, and live train signal states via a UI plugin.
+  - *Done in the `kryeit.live` UI extension:* track network, stations, signals and moving trains drawn as boxes. Carriage voxels are still open (`GET /api/models` already serves what the server mod posts).
 - [ ] **Phase 3C — World-Space Create Contraptions (Windmills, Bearings, Elevators, Gantries):**
   - Entity NBT extraction from `world/entities/*.mca` (`controlled_contraption`, `stationary_contraption`, `gantry_contraption`) with minimum block-count filtering (e.g. `>= 16` blocks) to exclude tiny doors/farms.
   - 1-DOF parametric motion (`angle = angle0 + omega * dt` for continuous bearings/windmills with zero ongoing pose traffic; scalar offset + travel bounds for gantries/pistons).

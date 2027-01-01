@@ -356,6 +356,7 @@ export class TerrainRenderer {
     };
     this.assetReady = false;
     this.borderBounds = null;
+    this.overlays = []; // what extensions draw: {tick(t) -> needs a new picture?, scene(v, fog), paint(v)}
     this.showBorder = true;
 
     this.setup();
@@ -382,6 +383,20 @@ export class TerrainRenderer {
   }
 
   touch() { this.dirty = true; }
+
+  /** Calls one step of every overlay. One that throws is dropped, the map itself goes on. */
+  runOverlays(step, ...args) {
+    let any = false;
+    for (const o of this.overlays) {
+      try {
+        if (o[step]?.(...args)) any = true;
+      } catch (e) {
+        console.error('[map overlay]', e);
+        this.overlays = this.overlays.filter(l => l !== o);
+      }
+    }
+    return any;
+  }
   setSky(rgb) { if (Array.isArray(rgb) && rgb.length === 3) { this.sky = rgb; this.touch(); } }
   setLines(on) { this.lines = !!on; this.touch(); }
   setQuality(k) { this.q = QUALITY[k] || QUALITY.medium; this.ease = 1; this.pace = []; this.touch(); }
@@ -1724,6 +1739,7 @@ export class TerrainRenderer {
 
     this.walk(dt);
     this.stepMotion(t, dt);
+    if (this.overlays.length && this.runOverlays('tick', t)) this.touch();
     if (this.dirty && this.drew) this.paced(t - this.lastDraw);
     this.drew = this.dirty;
     this.lastDraw = t;
@@ -1915,6 +1931,11 @@ export class TerrainRenderer {
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
 
+    if (this.overlays.length) {
+      gl.enable(gl.DEPTH_TEST);
+      this.runOverlays('scene', v, fog);
+      gl.disable(gl.DEPTH_TEST);
+    }
     this.finish(now);
     const levels = [0, 0, 0, 0, 0, 0];
     for (const o of show) levels[o.p.L]++;
@@ -1967,6 +1988,7 @@ export class TerrainRenderer {
       gl.disable(gl.BLEND);
     }
     gl.activeTexture(gl.TEXTURE0);
+    if (this.overlays.length) this.runOverlays('paint', v);
   }
 
   rim(v) {
