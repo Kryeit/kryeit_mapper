@@ -74,8 +74,9 @@ Separates immutable, content-addressed voxel geometry (`.kt1d`, ~10–80 KB per 
   - Track-constrained dual-bogey motion (`bogeyA`, `bogeyB`, `speed`), Steam 'n' Rails extended bogey spans, track network overlays, and live train signal states via a UI plugin.
   - *Done in the `kryeit.live` UI extension:* track network, stations, signals and moving trains drawn as boxes. Carriage voxels are still open (`GET /api/models` already serves what the server mod posts).
 - [ ] **Phase 3C — World-Space Create Contraptions (Windmills, Bearings, Elevators, Gantries):**
-  - Entity NBT extraction from `world/entities/*.mca` (`controlled_contraption`, `stationary_contraption`, `gantry_contraption`) with minimum block-count filtering (e.g. `>= 16` blocks) to exclude tiny doors/farms.
+  - Entity NBT extraction from `world/entities/*.mca` (`stationary_contraption`, `gantry_contraption`) with minimum block-count filtering (e.g. `>= 16` blocks) to exclude tiny doors/farms.
   - 1-DOF parametric motion (`angle = angle0 + omega * dt` for continuous bearings/windmills with zero ongoing pose traffic; scalar offset + travel bounds for gantries/pistons).
+  - *Early draft done (`src/contraptions.rs`):* assembled contraptions are baked into the region tiles as ordinary blocks, standing still at angle 0. No viewer change needed. Once they move as `KT1d` bodies, this bake has to be switched off for them.
 
 ---
 

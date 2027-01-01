@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::biome::BiomeRegistry;
+use crate::contraptions::bake_contraptions;
 use crate::cull::{CaveCullConfig, RegionLightView};
 use crate::nbt::{
     read_region_file, CopycatOverride, NbtError, RegionData, SECTIONS_COUNT, SECTION_MIN_Y,
@@ -290,13 +291,17 @@ struct CulledChunk {
     kept_count: u64,
 }
 
-/// Pack a `.mca` file into `KT1r`, `KT1f`, and `KT1b` buffers with metrics.
+/// Pack a `.mca` file into `KT1r`, `KT1f`, and `KT1b` buffers with metrics. Assembled Create
+/// contraptions come from the `entities` folder next to the `region` folder, if there is one.
 pub fn pack_region_file(
     mca_path: &Path,
     biomes: &BiomeRegistry,
     cull_cfg: &CaveCullConfig,
 ) -> Result<PackedRegion, PackError> {
-    let region = read_region_file(mca_path)?;
+    let mut region = read_region_file(mca_path)?;
+    if let Some(dimension) = mca_path.parent().and_then(Path::parent) {
+        bake_contraptions(&mut region, &dimension.join("entities"));
+    }
     pack_region_data(&region, biomes, cull_cfg)
 }
 

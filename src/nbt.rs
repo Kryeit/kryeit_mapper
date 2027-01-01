@@ -484,7 +484,7 @@ fn parse_ocean_floor(heightmaps: &HashMap<String, NbtTag>, y_pos: i32) -> Option
     Some(out)
 }
 
-fn parse_copycat_override(be: &HashMap<String, NbtTag>) -> Option<CopycatOverride> {
+pub(crate) fn parse_copycat_override(be: &HashMap<String, NbtTag>) -> Option<CopycatOverride> {
     let x = be.get("x")?.as_i32()?;
     let y = be.get("y")?.as_i32()?;
     let z = be.get("z")?.as_i32()?;
@@ -698,7 +698,7 @@ pub fn parse_region_coords(path: &Path) -> Option<(i32, i32)> {
     Some((rx, rz))
 }
 
-fn decompress_chunk_payload(comp_type: u8, payload: &[u8]) -> Result<Vec<u8>, NbtError> {
+pub(crate) fn decompress_chunk_payload(comp_type: u8, payload: &[u8]) -> Result<Vec<u8>, NbtError> {
     match comp_type {
         1 => {
             let mut dec = GzDecoder::new(payload);

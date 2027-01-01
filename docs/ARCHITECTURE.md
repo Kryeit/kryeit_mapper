@@ -12,6 +12,7 @@
 1. **Rust Region Packer (`src/packer.rs`, `src/cull.rs`, `src/biome.rs`):**
    - Reads Anvil `.mca` region files directly in parallel.
    - Applies configurable Overworld cave culling (skylight + Y-height / ocean-floor rules) while preserving underwater/waterlogged surface continuity.
+   - Puts assembled Create contraptions from `<dimension>/entities/*.mca` back into the region as still blocks (windmills, bearings, pistons, pulleys, elevators, gantries; not trains or minecart contraptions). Only air and water are filled.
    - Resolves biome grass, foliage, and water colors from vanilla + modded + datapack `worldgen/biome/*.json` definitions.
    - Emits three compact files per region:
      - `KT1r`: Full-detail packed surface/visible blocks and Copycat/block-entity overrides.

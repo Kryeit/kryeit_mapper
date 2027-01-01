@@ -216,7 +216,16 @@ fn try_load_existing_up_to_date(
     rz: i32,
     mca_path: &Path,
 ) -> Option<RegionSummary> {
-    let mca_mtime = fs::metadata(mca_path).ok()?.modified().ok()?;
+    let mut mca_mtime = fs::metadata(mca_path).ok()?.modified().ok()?;
+    // Assembled contraptions are in the entity file of the same name. One that only reaches in
+    // from a neighbouring region is picked up the next time this region changes.
+    let entities = mca_path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|dim| fs::metadata(dim.join("entities").join(mca_path.file_name()?)).ok());
+    if let Some(t) = entities.and_then(|m| m.modified().ok()) {
+        mca_mtime = mca_mtime.max(t);
+    }
     let prefix = format!("{rx}.{rz}");
     let p_r = out_dir.join(format!("{prefix}.kt1r"));
     let p_f = out_dir.join(format!("{prefix}.kt1f"));

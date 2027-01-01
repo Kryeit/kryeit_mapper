@@ -1,6 +1,7 @@
 pub mod assets;
 pub mod biome;
 pub mod claims;
+pub mod contraptions;
 pub mod cull;
 pub mod live;
 pub mod markers;
