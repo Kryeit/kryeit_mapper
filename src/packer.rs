@@ -559,11 +559,7 @@ pub fn pack_region_data(
                     }
                 }
                 row_raw.extend_from_slice(&mask.to_le_bytes());
-                for sy in 0..SECTIONS_COUNT {
-                    if (mask & (1u32 << sy)) == 0 {
-                        continue;
-                    }
-                    let sec = chunk.sections[sy].as_ref().unwrap();
+                for sec in chunk.sections.iter().take(SECTIONS_COUNT).flatten() {
                     let mut used: Vec<u16> = Vec::new();
                     let mut g2l: HashMap<u16, u16> = HashMap::new();
                     let mut local_idx = vec![0u16; 4096];
@@ -689,11 +685,7 @@ pub fn pack_region_data(
             }
         }
         b_part1.extend_from_slice(&mask.to_le_bytes());
-        for sy in 0..SECTIONS_COUNT {
-            if (mask & (1u32 << sy)) == 0 {
-                continue;
-            }
-            let sec = chunk.sections[sy].as_ref().unwrap();
+        for sec in chunk.sections.iter().take(SECTIONS_COUNT).flatten() {
             let mut b_used: Vec<u16> = Vec::new();
             let mut g2l: HashMap<u16, u8> = HashMap::new();
             let mut indices = [0u8; 64];
