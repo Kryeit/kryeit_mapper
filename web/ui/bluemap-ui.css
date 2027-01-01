@@ -1,0 +1,1265 @@
+/* Kryeit Spectrum Map UI — BlueMap 5.7 Derived Stylesheet
+   Directly based on BlueMap WebApp CSS (MIT License — BlueColored, v5.7).
+   See ./ATTRIBUTION.md for full license text and credits. */
+
+@font-face {
+  font-family: Quicksand;
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: local("Quicksand"), url("./assets/Quicksand-06927fae.ttf") format("truetype-variations");
+}
+
+:root {
+  --bm-font: Quicksand, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --bm-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --theme-bg: #181818;
+  --theme-bg-translucent: rgba(24, 24, 24, 0.92);
+  --theme-bg-hover: #222222;
+  --theme-bg-light: #444444;
+  --theme-fg: #ffffff;
+  --theme-fg-light: #aaaaaa;
+  --theme-switch-button-on: #00489d;
+  --theme-accent: #5cc8ff;
+  --theme-ok: #10b981;
+  --theme-warn: #f59e0b;
+  --theme-err: #f43f5e;
+  --theme-stars-day: #ffffff;
+  --theme-moon-day: #ffff00;
+  --theme-stars-night: #444444;
+  --theme-moon-night: #000000;
+  --theme-shadow: drop-shadow(1px 1px 3px rgba(0, 0, 0, 0.53));
+}
+
+.bm-ui-root.theme-dark {
+  --theme-bg: #181818;
+  --theme-bg-translucent: rgba(24, 24, 24, 0.92);
+  --theme-bg-hover: #222222;
+  --theme-bg-light: #444444;
+  --theme-fg: #ffffff;
+  --theme-fg-light: #aaaaaa;
+  --theme-switch-button-on: #00489d;
+  font-weight: 400;
+}
+
+.bm-ui-root.theme-light {
+  --theme-bg: #eeeeee;
+  --theme-bg-translucent: rgba(238, 238, 238, 0.94);
+  --theme-bg-hover: #dddddd;
+  --theme-bg-light: #999999;
+  --theme-fg: #000000;
+  --theme-fg-light: #333333;
+  --theme-switch-button-on: #6593dc;
+  --theme-accent: #006ede;
+  font-weight: 500;
+}
+
+.bm-ui-root.theme-contrast {
+  --theme-bg: #000000;
+  --theme-bg-translucent: rgba(0, 0, 0, 0.96);
+  --theme-bg-hover: #222222;
+  --theme-bg-light: #666666;
+  --theme-fg: #ffffff;
+  --theme-fg-light: #cccccc;
+  --theme-switch-button-on: #006fff;
+  --theme-accent: #66d9ff;
+  font-weight: 400;
+}
+
+@media (prefers-color-scheme: light) {
+  .bm-ui-root.theme-default {
+    --theme-bg: #eeeeee;
+    --theme-bg-translucent: rgba(238, 238, 238, 0.94);
+    --theme-bg-hover: #dddddd;
+    --theme-bg-light: #999999;
+    --theme-fg: #000000;
+    --theme-fg-light: #333333;
+    --theme-switch-button-on: #6593dc;
+    --theme-accent: #006ede;
+    font-weight: 500;
+  }
+}
+
+/* Root overlay container (zero pointer capture on empty map area) */
+.bm-ui-root {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  pointer-events: none;
+  font-family: var(--bm-font);
+  font-size: 16px;
+  line-height: 1rem;
+  color: var(--theme-fg);
+  -webkit-font-smoothing: antialiased;
+}
+
+.bm-ui-root *,
+.bm-ui-root *::before,
+.bm-ui-root *::after {
+  box-sizing: border-box;
+}
+
+.bm-ui-root input,
+.bm-ui-root select,
+.bm-ui-root button {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+.bm-ui-root kbd {
+  background-color: var(--theme-bg-light);
+  color: var(--theme-fg);
+  border-radius: 0.2em;
+  margin: 0 0.1em;
+  padding: 0.05em 0.3em;
+  font-family: var(--bm-mono);
+  font-size: 0.85em;
+}
+
+.bm-ui-root a {
+  color: var(--theme-accent);
+  text-decoration: underline;
+}
+
+.bm-ui-root ::-webkit-scrollbar {
+  width: 0.5em;
+}
+.bm-ui-root ::-webkit-scrollbar-track {
+  background: var(--theme-bg);
+}
+.bm-ui-root ::-webkit-scrollbar-thumb {
+  background: var(--theme-bg-light);
+  border-radius: 0.5em;
+  border: solid var(--theme-bg) 0.1em;
+}
+.bm-ui-root ::-webkit-scrollbar-thumb:hover {
+  background: var(--theme-fg-light);
+}
+
+/* BlueMap SVG Button */
+.bm-ui-root .svg-button {
+  position: relative;
+  pointer-events: auto;
+  overflow: hidden;
+  cursor: pointer;
+  min-width: 2em;
+  height: 2em;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--theme-bg);
+  color: var(--theme-fg);
+  transition: background-color 0.12s;
+  user-select: none;
+}
+
+.bm-ui-root .svg-button:hover {
+  background-color: var(--theme-bg-hover);
+}
+
+.bm-ui-root .svg-button.active {
+  background-color: var(--theme-bg-light);
+}
+
+.bm-ui-root .svg-button:active {
+  background-color: var(--theme-fg-light);
+  color: var(--theme-bg);
+}
+
+.bm-ui-root .svg-button svg {
+  width: 1.8em;
+  height: 1.8em;
+  fill: var(--theme-fg-light);
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+.bm-ui-root .svg-button.active svg {
+  fill: var(--theme-fg);
+}
+
+.bm-ui-root .svg-button:active svg {
+  fill: var(--theme-bg-light);
+}
+
+.bm-ui-root .svg-button.with-label {
+  padding: 0 0.55em;
+  gap: 0.35em;
+  font-size: 0.85em;
+  height: calc(2em / 0.85);
+}
+
+/* Compass */
+.bm-ui-root .compass svg {
+  transition: transform 0.08s linear;
+}
+.bm-ui-root .compass svg .north {
+  fill: var(--theme-fg);
+}
+.bm-ui-root .compass svg .south {
+  fill: var(--theme-fg-light);
+}
+.bm-ui-root .compass:active svg .north {
+  fill: var(--theme-bg);
+}
+.bm-ui-root .compass:active svg .south {
+  fill: var(--theme-bg-light);
+}
+
+/* Animated BlueMap Hamburger / Close / Back Menu Button */
+.bm-ui-root .menu-button svg g {
+  transform-origin: center;
+  transition: transform 0.3s;
+}
+.bm-ui-root .menu-button svg path {
+  transition: transform 0.3s, fill 0.3s;
+  transform: translate(0) rotate(0);
+}
+.bm-ui-root .menu-button svg path:nth-child(1) {
+  transform-origin: 15px 9px;
+}
+.bm-ui-root .menu-button svg path:nth-child(2) {
+  transform-origin: 15px 15px;
+}
+.bm-ui-root .menu-button svg path:nth-child(3) {
+  transform-origin: 15px 21px;
+}
+.bm-ui-root .menu-button.close svg path:nth-child(1) {
+  transform: translateY(5.75px) rotate(45deg);
+}
+.bm-ui-root .menu-button.close svg path:nth-child(2) {
+  transform: translate(-100%) rotate(0);
+}
+.bm-ui-root .menu-button.close svg path:nth-child(3) {
+  transform: translateY(-5.75px) rotate(-45deg);
+}
+.bm-ui-root .menu-button.close.back svg g {
+  transform: scale(0.75);
+}
+.bm-ui-root .menu-button.close.back svg path:nth-child(1) {
+  transform: translateY(10px) rotate(30deg);
+}
+.bm-ui-root .menu-button.close.back svg path:nth-child(2) {
+  transform: translate(-150%) rotate(0);
+}
+.bm-ui-root .menu-button.close.back svg path:nth-child(3) {
+  transform: translateY(-10px) rotate(-30deg);
+}
+
+/* Control Bar (Top-Left BlueMap Bar + Extension Slots + Status Strip) */
+.bm-ui-root .control-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: stretch;
+  filter: var(--theme-shadow);
+  height: 2em;
+  margin: 0.5em;
+  width: calc(100% - 1em);
+  z-index: 30;
+  pointer-events: none;
+}
+
+.bm-ui-root .control-bar > .cb-group {
+  display: inline-flex;
+  align-items: stretch;
+  pointer-events: auto;
+}
+
+.bm-ui-root .control-bar > .cb-group > *:not(:first-child) {
+  border-left: solid 1px var(--theme-bg-light);
+}
+
+.bm-ui-root .control-bar .space {
+  width: 0.5em;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.bm-ui-root .control-bar .space.greedy {
+  flex-grow: 1;
+}
+
+.bm-ui-root .control-bar .pos-input {
+  display: inline-flex;
+  width: 14em;
+  max-width: 18em;
+  background-color: var(--theme-bg);
+  pointer-events: auto;
+  user-select: none;
+}
+
+.bm-ui-root .control-bar .pos-input .number-input {
+  display: inline-flex;
+  align-items: center;
+  width: 50%;
+  height: 2em;
+  background-color: var(--theme-bg);
+  color: var(--theme-fg);
+}
+
+.bm-ui-root .control-bar .pos-input .number-input:not(:first-child) {
+  border-left: solid 1px var(--theme-bg-light);
+}
+
+.bm-ui-root .control-bar .pos-input .number-input .label {
+  display: inline-block;
+  padding: 0 0.4em;
+  font-size: 0.85em;
+  color: var(--theme-fg-light);
+}
+
+.bm-ui-root .control-bar .pos-input .number-input input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding-right: 0.35em;
+  font-family: var(--bm-mono);
+  font-size: 0.85em;
+  background: inherit;
+  color: inherit;
+}
+
+.bm-ui-root .status-widgets-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  pointer-events: none;
+}
+
+.bm-ui-root .status-widget-chip {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  height: 2em;
+  padding: 0 0.65em;
+  background-color: var(--theme-bg);
+  color: var(--theme-fg);
+  font-size: 0.82em;
+  white-space: nowrap;
+}
+
+.bm-ui-root .status-dot {
+  width: 0.5em;
+  height: 0.5em;
+  border-radius: 50%;
+  background-color: var(--theme-fg-light);
+  display: inline-block;
+}
+.bm-ui-root .status-dot.ok {
+  background-color: var(--theme-ok);
+}
+.bm-ui-root .status-dot.warn {
+  background-color: var(--theme-warn);
+}
+.bm-ui-root .status-dot.err {
+  background-color: var(--theme-err);
+}
+
+/* Zoom Buttons (BlueMap bottom-right) */
+.bm-ui-root .zoom-buttons {
+  position: fixed;
+  bottom: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  filter: var(--theme-shadow);
+  width: 2em;
+  margin: 0.5em;
+  z-index: 25;
+  pointer-events: auto;
+}
+
+.bm-ui-root .zoom-buttons > *:not(:first-child) {
+  border-top: solid 1px var(--theme-bg-light);
+}
+
+.bm-ui-root .zoom-buttons.hidden {
+  display: none;
+}
+
+/* Side Menu (BlueMap Hierarchical Slide-Out Drawer) */
+.bm-ui-root .side-menu {
+  position: fixed;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+  pointer-events: auto;
+  width: 100%;
+  max-width: 20em;
+  height: 100%;
+  filter: var(--theme-shadow);
+  background-color: var(--theme-bg);
+  color: var(--theme-fg);
+  z-index: 40;
+  transform: translateX(0);
+  opacity: 1;
+  transition: transform 0.22s ease, opacity 0.22s ease;
+}
+
+.bm-ui-root .side-menu.closed {
+  transform: translateX(-105%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.bm-ui-root .side-menu > .menu-button {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0.5em;
+  z-index: 2;
+}
+
+.bm-ui-root .side-menu > .menu-button.full-close {
+  right: 0;
+  left: unset;
+}
+
+.bm-ui-root .side-menu > .title {
+  line-height: 2em;
+  min-height: 3em;
+  text-align: center;
+  background-color: inherit;
+  border-bottom: solid 1px var(--theme-bg-hover);
+  padding: 0.5em 2.75em;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bm-ui-root .side-menu > .content {
+  position: relative;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0.5em;
+  height: calc(100% - 3em - 1px);
+}
+
+.bm-ui-root .side-menu > .content hr {
+  border: none;
+  border-bottom: solid 2px var(--theme-bg-hover);
+  margin: 0.5em 0;
+}
+
+.bm-ui-root .side-menu .simple-button {
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  width: 100%;
+  text-align: left;
+  line-height: 2em;
+  padding: 0 0.5em;
+  color: var(--theme-fg);
+}
+
+.bm-ui-root .side-menu .simple-button > .btn-icon {
+  width: 1.25em;
+  height: 1.25em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.bm-ui-root .side-menu .simple-button > .btn-icon svg {
+  width: 1.25em;
+  height: 1.25em;
+  fill: var(--theme-fg-light);
+}
+
+.bm-ui-root .side-menu .simple-button > .label {
+  flex-grow: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bm-ui-root .side-menu .simple-button > .badge {
+  font-size: 0.75em;
+  color: var(--theme-fg-light);
+  font-family: var(--bm-mono);
+}
+
+.bm-ui-root .side-menu .simple-button:hover {
+  background-color: var(--theme-bg-hover);
+}
+
+.bm-ui-root .side-menu .simple-button.active {
+  background-color: var(--theme-bg-light);
+}
+
+.bm-ui-root .side-menu .simple-button > .submenu-icon {
+  width: 2em;
+  height: 2em;
+  flex-shrink: 0;
+  margin-right: -0.5em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bm-ui-root .side-menu .simple-button > .submenu-icon > svg {
+  width: 1.6em;
+  height: 1.6em;
+  fill: var(--theme-fg-light);
+  transform: scale(0.75);
+}
+
+.bm-ui-root .side-menu .simple-button > .submenu-icon > svg path:nth-child(1) {
+  transform-origin: 15px 9px;
+  transform: translateY(10px) rotate(-30deg);
+}
+
+.bm-ui-root .side-menu .simple-button > .submenu-icon > svg path:nth-child(2) {
+  transform-origin: 15px 21px;
+  transform: translateY(-10px) rotate(30deg);
+}
+
+/* BlueMap Group Box */
+.bm-ui-root .side-menu .group {
+  position: relative;
+  margin: 1.5em 0 1em;
+  padding: 0.9em 0.35em 0.35em;
+  border: solid 2px var(--theme-bg-hover);
+}
+
+.bm-ui-root .side-menu .group:first-child {
+  margin-top: 0.75em;
+}
+
+.bm-ui-root .side-menu .group > .title {
+  position: absolute;
+  top: calc(-0.55em - 1px);
+  right: 0.5em;
+  padding: 0 0.5em;
+  font-size: 0.85em;
+  color: var(--theme-fg-light);
+  background-color: var(--theme-bg);
+}
+
+/* Sliders */
+.bm-ui-root .side-menu .slider {
+  line-height: 1.8em;
+  padding: 0.2em 0.5em 0.45em;
+}
+.bm-ui-root .side-menu .slider:hover {
+  background-color: var(--theme-bg-hover);
+}
+.bm-ui-root .side-menu .slider > .label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.9em;
+}
+.bm-ui-root .side-menu .slider > .label > .value {
+  color: var(--theme-fg-light);
+  font-family: var(--bm-mono);
+  font-size: 0.9em;
+}
+.bm-ui-root .side-menu .slider input[type="range"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 0.9em;
+  border-radius: 1em;
+  overflow: hidden;
+  background-color: var(--theme-bg-light);
+  cursor: pointer;
+}
+.bm-ui-root .side-menu .slider input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 0.9em;
+  height: 0.9em;
+  border-radius: 1em;
+  border: solid 0.125em var(--theme-bg-light);
+  background-color: var(--theme-fg);
+}
+.bm-ui-root .side-menu .slider input[type="range"]::-moz-range-thumb {
+  width: 0.75em;
+  height: 0.75em;
+  border-radius: 0.75em;
+  border: solid 0.125em var(--theme-bg-light);
+  background-color: var(--theme-fg);
+}
+
+/* Switch Button */
+.bm-ui-root .side-menu .switch {
+  height: 1em;
+  width: 2em;
+  border-radius: 1em;
+  background-color: var(--theme-bg-light);
+  transition: background-color 0.25s;
+  flex-shrink: 0;
+  position: relative;
+}
+.bm-ui-root .side-menu .switch::after {
+  content: "";
+  display: block;
+  width: 0.75em;
+  height: 0.75em;
+  border-radius: 100%;
+  background-color: var(--theme-bg);
+  position: absolute;
+  top: 0.125em;
+  left: 0.125em;
+  transition: left 0.25s;
+}
+.bm-ui-root .side-menu .switch.on {
+  background-color: var(--theme-switch-button-on);
+}
+.bm-ui-root .side-menu .switch.on::after {
+  left: 1.125em;
+}
+
+.bm-ui-root .side-menu .switch-button {
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  line-height: 2em;
+  padding: 0 0.5em;
+  font-size: 0.9em;
+  text-align: left;
+}
+.bm-ui-root .side-menu .switch-button:hover {
+  background-color: var(--theme-bg-hover);
+}
+.bm-ui-root .side-menu .switch-button > .label {
+  flex-grow: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-right: 0.5em;
+}
+
+/* Select Row */
+.bm-ui-root .side-menu .select-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+  padding: 0.25em 0.5em;
+  font-size: 0.9em;
+}
+.bm-ui-root .side-menu .select-row:hover {
+  background-color: var(--theme-bg-hover);
+}
+.bm-ui-root .side-menu .select-row select {
+  background-color: var(--theme-bg-hover);
+  color: var(--theme-fg);
+  border: 1px solid var(--theme-bg-light);
+  padding: 0.2em 0.45em;
+  font-size: 0.9em;
+  cursor: pointer;
+}
+
+/* Choice Box (Sort bar) */
+.bm-ui-root .choice-box {
+  display: flex;
+  font-size: 0.8em;
+  text-align: center;
+  border: solid 2px var(--theme-bg-hover);
+  overflow: hidden;
+  margin: 0.5em 0;
+}
+.bm-ui-root .choice-box .title,
+.bm-ui-root .choice-box .choice {
+  padding: 0.35em 0.5em;
+}
+.bm-ui-root .choice-box .title {
+  background-color: var(--theme-bg-hover);
+  color: var(--theme-fg-light);
+}
+.bm-ui-root .choice-box .choices {
+  display: flex;
+  flex-grow: 1;
+}
+.bm-ui-root .choice-box .choices .choice {
+  flex-grow: 1;
+  cursor: pointer;
+  user-select: none;
+  background-color: var(--theme-bg);
+}
+.bm-ui-root .choice-box .choices .choice:hover {
+  background-color: var(--theme-bg-hover);
+}
+.bm-ui-root .choice-box .choices .choice.selected {
+  background-color: var(--theme-bg-light);
+}
+
+/* Text Input */
+.bm-ui-root .side-menu .text-input {
+  background-color: var(--theme-bg-hover);
+  width: 100%;
+  padding: 0.45em 0.6em;
+  color: var(--theme-fg);
+  border: 1px solid transparent;
+}
+.bm-ui-root .side-menu .text-input:focus {
+  border-color: var(--theme-bg-light);
+}
+
+/* Marker Sets & Marker Items */
+.bm-ui-root .side-menu .marker-set {
+  display: flex;
+  user-select: none;
+  line-height: 1.15em;
+  margin: 0.35em 0;
+  border: 1px solid var(--theme-bg-hover);
+}
+.bm-ui-root .side-menu .marker-set > .info {
+  flex-grow: 1;
+  cursor: pointer;
+  padding: 0.5em;
+  min-width: 0;
+}
+.bm-ui-root .side-menu .marker-set > .info:hover {
+  background-color: var(--theme-bg-hover);
+}
+.bm-ui-root .side-menu .marker-set > .info > .marker-set-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5em;
+}
+.bm-ui-root .side-menu .marker-set > .info > .stats {
+  display: flex;
+  font-size: 0.78em;
+  color: var(--theme-fg-light);
+  margin-top: 0.25em;
+}
+.bm-ui-root .side-menu .marker-set > .open-menu-button {
+  width: 2.2em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border-left: 1px solid var(--theme-bg-hover);
+}
+.bm-ui-root .side-menu .marker-set > .open-menu-button:hover {
+  background-color: var(--theme-bg-hover);
+}
+.bm-ui-root .side-menu .marker-set > .open-menu-button svg {
+  width: 1.4em;
+  height: 1.4em;
+  fill: var(--theme-fg-light);
+  transform: scale(0.75);
+}
+.bm-ui-root .side-menu .marker-set > .open-menu-button svg path:nth-child(1) {
+  transform-origin: 15px 9px;
+  transform: translateY(10px) rotate(-30deg);
+}
+.bm-ui-root .side-menu .marker-set > .open-menu-button svg path:nth-child(2) {
+  transform-origin: 15px 21px;
+  transform: translateY(-10px) rotate(30deg);
+}
+
+.bm-ui-root .side-menu .marker-item {
+  display: flex;
+  user-select: none;
+  line-height: 1.15em;
+  margin: 0.25em 0;
+}
+.bm-ui-root .side-menu .marker-item.marker-hidden {
+  opacity: 0.5;
+  filter: grayscale(1);
+}
+.bm-ui-root .side-menu .marker-item .marker-button {
+  display: flex;
+  align-items: center;
+  flex-grow: 1;
+  cursor: pointer;
+  text-align: left;
+  padding: 0.45em 0.5em;
+  min-width: 0;
+}
+.bm-ui-root .side-menu .marker-item .marker-button:hover {
+  background-color: var(--theme-bg-hover);
+}
+.bm-ui-root .side-menu .marker-item .marker-button > .info {
+  flex-grow: 1;
+  min-width: 0;
+}
+.bm-ui-root .side-menu .marker-item .marker-button > .info .label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.92em;
+}
+.bm-ui-root .side-menu .marker-item .marker-button > .info .stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4em;
+  font-size: 0.76em;
+  color: var(--theme-fg-light);
+  font-family: var(--bm-mono);
+  margin-top: 0.2em;
+}
+.bm-ui-root .side-menu .marker-item .follow-player-button {
+  width: 2.2em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.bm-ui-root .side-menu .marker-item .follow-player-button:hover,
+.bm-ui-root .side-menu .marker-item .follow-player-button.active {
+  background-color: var(--theme-bg-light);
+}
+.bm-ui-root .side-menu .marker-item .follow-player-button svg {
+  width: 1.25em;
+  height: 1.25em;
+  fill: var(--theme-fg-light);
+}
+
+/* Map Button */
+.bm-ui-root .side-menu .map-button {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+  width: 100%;
+  cursor: pointer;
+  user-select: none;
+  min-height: 2.2em;
+  padding: 0 0.5em;
+  text-align: left;
+}
+.bm-ui-root .side-menu .map-button.selected {
+  background-color: var(--theme-bg-light);
+}
+.bm-ui-root .side-menu .map-button:hover:not(.selected) {
+  background-color: var(--theme-bg-hover);
+}
+.bm-ui-root .side-menu .map-button .sky {
+  border-radius: 100%;
+  width: 0.65em;
+  height: 0.65em;
+  flex-shrink: 0;
+}
+.bm-ui-root .side-menu .map-button .id {
+  font-style: italic;
+  font-size: 0.85em;
+  color: var(--theme-fg-light);
+  margin-left: auto;
+}
+
+/* Info / Controls Content */
+.bm-ui-root .info-content {
+  font-size: 0.85em;
+  line-height: 1.4em;
+}
+.bm-ui-root .info-content h2 {
+  position: relative;
+  font-size: 1.05em;
+  font-weight: 600;
+  margin: 0.9em 0 0.45em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--theme-bg-light);
+}
+.bm-ui-root .info-content table {
+  border-collapse: collapse;
+  width: 100%;
+  margin-bottom: 0.6em;
+}
+.bm-ui-root .info-content table tr th,
+.bm-ui-root .info-content table tr td {
+  padding: 0.25em 0.5em;
+  border: solid 1px var(--theme-bg-light);
+  text-align: left;
+}
+.bm-ui-root .info-content table tr th {
+  font-weight: 600;
+  color: var(--theme-fg-light);
+  width: 42%;
+}
+.bm-ui-root .info-content .info-footer {
+  text-align: center;
+  margin-top: 0.75em;
+  color: var(--theme-fg-light);
+}
+.bm-ui-root .ext-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4em;
+  padding: 0.35em 0.45em;
+  border: 1px solid var(--theme-bg-hover);
+  margin-bottom: 0.3em;
+}
+.bm-ui-root .ext-row .ext-meta {
+  font-size: 0.82em;
+  color: var(--theme-fg-light);
+}
+.bm-ui-root .ext-pill {
+  font-size: 0.72em;
+  font-family: var(--bm-mono);
+  padding: 0.15em 0.4em;
+  background-color: var(--theme-bg-hover);
+  color: var(--theme-ok);
+}
+.bm-ui-root .ext-pill.err {
+  color: var(--theme-err);
+}
+
+/* Bottom Coordinate & Hover Bar */
+.bm-ui-root .coord-bar {
+  position: fixed;
+  bottom: 0.5em;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65em;
+  padding: 0.4em 0.8em;
+  background-color: var(--theme-bg-translucent);
+  color: var(--theme-fg);
+  filter: var(--theme-shadow);
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+  font-size: 0.85em;
+  z-index: 25;
+  max-width: calc(100vw - 6em);
+  white-space: nowrap;
+}
+.bm-ui-root .coord-bar:hover {
+  background-color: var(--theme-bg-hover);
+}
+.bm-ui-root .coord-bar .coord-xyz {
+  font-family: var(--bm-mono);
+  font-variant-numeric: tabular-nums;
+}
+.bm-ui-root .coord-bar .coord-meta {
+  color: var(--theme-fg-light);
+  border-left: 1px solid var(--theme-bg-light);
+  padding-left: 0.65em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Marker Overlay & BlueMap-style Popups */
+.bm-ui-root .bm-markers-layer {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 15;
+}
+
+.bm-ui-root .bm-marker-html {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  user-select: none;
+  cursor: pointer;
+  will-change: transform;
+}
+
+.bm-ui-root .bm-marker-poi-icon {
+  width: 28px;
+  height: 28px;
+  transform: translate(-50%, -92%);
+  display: block;
+  filter: var(--theme-shadow);
+  transition: transform 0.14s ease;
+}
+
+.bm-ui-root .bm-marker-html:hover .bm-marker-poi-icon,
+.bm-ui-root .bm-marker-html.selected .bm-marker-poi-icon {
+  transform: translate(-50%, -100%) scale(1.12);
+}
+
+.bm-ui-root .bm-marker-poi-label {
+  position: absolute;
+  top: -30px;
+  left: 0;
+  transform: translate(-50%, -100%);
+  max-width: 15em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--theme-fg);
+  background-color: var(--theme-bg);
+  filter: var(--theme-shadow);
+  padding: 0.3em 0.55em;
+  font-size: 0.78em;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s;
+}
+
+.bm-ui-root .bm-marker-html:hover .bm-marker-poi-label,
+.bm-ui-root .bm-marker-html.selected .bm-marker-poi-label,
+.bm-ui-root .bm-marker-html.always-label .bm-marker-poi-label {
+  opacity: 1;
+}
+
+.bm-ui-root .bm-marker-poi-label::after {
+  position: absolute;
+  bottom: calc(-0.8em + 1px);
+  left: 50%;
+  transform: translateX(-50%);
+  content: "";
+  border: solid 0.4em transparent;
+  border-top-color: var(--theme-bg);
+}
+
+.bm-ui-root .bm-marker-popup-card {
+  position: fixed;
+  bottom: 3.1em;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(21em, calc(100vw - 2em));
+  background-color: var(--theme-bg);
+  color: var(--theme-fg);
+  filter: var(--theme-shadow);
+  border-top: 2px solid var(--theme-switch-button-on);
+  padding: 0.65em 0.75em;
+  pointer-events: auto;
+  z-index: 35;
+}
+.bm-ui-root .bm-marker-popup-card.hidden {
+  display: none;
+}
+.bm-ui-root .bm-popup-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5em;
+}
+.bm-ui-root .bm-popup-title {
+  font-weight: 600;
+  font-size: 1em;
+}
+.bm-ui-root .bm-popup-sub {
+  font-size: 0.78em;
+  color: var(--theme-fg-light);
+  margin-top: 0.15em;
+}
+.bm-ui-root .bm-popup-close {
+  width: 1.6em;
+  height: 1.6em;
+  cursor: pointer;
+  background-color: var(--theme-bg-hover);
+  color: var(--theme-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.bm-ui-root .bm-popup-close:hover {
+  background-color: var(--theme-bg-light);
+}
+.bm-ui-root .bm-popup-body {
+  margin: 0.5em 0;
+  font-size: 0.85em;
+  line-height: 1.35em;
+}
+.bm-ui-root .bm-popup-kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.2em 0.75em;
+}
+.bm-ui-root .bm-popup-kv dt {
+  color: var(--theme-fg-light);
+}
+.bm-ui-root .bm-popup-kv dd {
+  margin: 0;
+  font-family: var(--bm-mono);
+}
+.bm-ui-root .bm-popup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4em;
+  margin-top: 0.55em;
+}
+.bm-ui-root .bm-action-btn {
+  cursor: pointer;
+  padding: 0.38em 0.7em;
+  font-size: 0.82em;
+  background-color: var(--theme-bg-hover);
+  color: var(--theme-fg);
+  border: 1px solid var(--theme-bg-light);
+}
+.bm-ui-root .bm-action-btn:hover {
+  background-color: var(--theme-bg-light);
+}
+.bm-ui-root .bm-action-btn.primary {
+  background-color: var(--theme-switch-button-on);
+  border-color: transparent;
+  color: #ffffff;
+}
+.bm-ui-root .bm-action-btn.primary:hover {
+  filter: brightness(1.15);
+}
+
+/* Context Menu */
+.bm-ui-root .bm-context-menu {
+  position: fixed;
+  min-width: 13em;
+  background-color: var(--theme-bg);
+  color: var(--theme-fg);
+  filter: var(--theme-shadow);
+  border: 1px solid var(--theme-bg-light);
+  padding: 0.25em 0;
+  pointer-events: auto;
+  z-index: 60;
+}
+.bm-ui-root .bm-context-menu.hidden {
+  display: none;
+}
+.bm-ui-root .bm-context-header {
+  padding: 0.35em 0.7em;
+  font-size: 0.76em;
+  font-family: var(--bm-mono);
+  color: var(--theme-fg-light);
+  border-bottom: 1px solid var(--theme-bg-hover);
+}
+.bm-ui-root .bm-context-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  width: 100%;
+  text-align: left;
+  padding: 0.45em 0.75em;
+  font-size: 0.86em;
+  cursor: pointer;
+}
+.bm-ui-root .bm-context-item:hover {
+  background-color: var(--theme-bg-hover);
+}
+.bm-ui-root .bm-context-item svg {
+  width: 1.15em;
+  height: 1.15em;
+  fill: var(--theme-fg-light);
+  flex-shrink: 0;
+}
+.bm-ui-root .bm-context-sep {
+  height: 1px;
+  background-color: var(--theme-bg-hover);
+  margin: 0.2em 0;
+}
+
+/* Toast Notifications */
+.bm-ui-root .bm-toast-stack {
+  position: fixed;
+  top: 3.1em;
+  right: 0.5em;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35em;
+  pointer-events: none;
+  z-index: 70;
+}
+.bm-ui-root .bm-toast {
+  background-color: var(--theme-bg);
+  color: var(--theme-fg);
+  border-left: 3px solid var(--theme-switch-button-on);
+  filter: var(--theme-shadow);
+  padding: 0.5em 0.8em;
+  font-size: 0.84em;
+  max-width: 22em;
+  pointer-events: auto;
+  opacity: 1;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+.bm-ui-root .bm-toast.warn {
+  border-left-color: var(--theme-warn);
+}
+.bm-ui-root .bm-toast.err {
+  border-left-color: var(--theme-err);
+}
+.bm-ui-root .bm-toast.ok {
+  border-left-color: var(--theme-ok);
+}
+.bm-ui-root .bm-toast.leaving {
+  opacity: 0;
+  transform: translateX(12px);
+}
+
+/* Mobile Responsive Adjustments (matching BlueMap 576px breakpoint + touch ergonomics) */
+@media (max-width: 575.98px) {
+  .bm-ui-root .control-bar {
+    margin: 0;
+    width: 100%;
+    height: 2.6em;
+    background-color: var(--theme-bg);
+    overflow: hidden;
+  }
+  .bm-ui-root .control-bar .svg-button {
+    min-width: 2.6em;
+    height: 2.6em;
+  }
+  .bm-ui-root .control-bar .space {
+    width: 0.25em;
+  }
+  .bm-ui-root .control-bar .thin-hide {
+    display: none;
+  }
+  .bm-ui-root .zoom-buttons {
+    width: 2.6em;
+    margin: 0.5em;
+  }
+  .bm-ui-root .zoom-buttons .svg-button {
+    min-width: 2.6em;
+    height: 2.6em;
+  }
+  .bm-ui-root .side-menu {
+    max-width: 100%;
+    height: 100%;
+    height: 100dvh;
+  }
+  .bm-ui-root .side-menu .simple-button,
+  .bm-ui-root .side-menu .switch-button {
+    min-height: 2.6em;
+  }
+  .bm-ui-root .coord-bar {
+    left: 0.5em;
+    bottom: 0.5em;
+    transform: none;
+    max-width: calc(100vw - 4.2em);
+    font-size: 0.78em;
+    padding: 0.45em 0.65em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .bm-ui-root .bm-marker-popup-card {
+    bottom: 3.4em;
+    left: 0.5em;
+    right: 3.8em;
+    width: auto;
+    max-width: calc(100vw - 4.3em);
+    transform: none;
+  }
+  .bm-ui-root .bm-toast-stack {
+    top: 3.2em;
+    right: 0.5em;
+    left: 0.5em;
+    align-items: flex-end;
+  }
+  .bm-ui-root .bm-toast {
+    max-width: calc(100vw - 1em);
+  }
+}
+
+@media (pointer: coarse) {
+  .bm-ui-root .svg-button {
+    touch-action: manipulation;
+  }
+  .bm-ui-root .bm-context-item {
+    min-height: 2.6em;
+  }
+}
