@@ -103,16 +103,37 @@ impl NbtTag {
             _ => None,
         }
     }
+
+    pub fn as_int_array(&self) -> Option<&[i32]> {
+        match self {
+            NbtTag::IntArray(arr) => Some(arr),
+            _ => None,
+        }
+    }
+
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            NbtTag::Double(v) => Some(*v),
+            NbtTag::Float(v) => Some(*v as f64),
+            _ => self.as_i32().map(f64::from),
+        }
+    }
 }
 
 struct NbtReader<'a> {
     data: &'a [u8],
     pos: usize,
+    /// Entries with this name are passed over.
+    skip: Option<&'a str>,
 }
 
 impl<'a> NbtReader<'a> {
     fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self {
+            data,
+            pos: 0,
+            skip: None,
+        }
     }
 
     #[inline]
@@ -193,6 +214,46 @@ impl<'a> NbtReader<'a> {
         })
     }
 
+    fn skip_payload(&mut self, tag_id: u8) -> Result<(), NbtError> {
+        let size = |tag| match tag {
+            0 => Some(0),
+            1 | 7 => Some(1),
+            2 => Some(2),
+            3 | 5 | 11 => Some(4),
+            4 | 6 | 12 => Some(8),
+            _ => None,
+        };
+        let (each, count) = match tag_id {
+            7 | 11 | 12 => (size(tag_id), self.read_i32()?),
+            8 => (Some(1), i32::from(self.read_u16()?)),
+            9 => {
+                let tag = self.read_u8()?;
+                let count = self.read_i32()?;
+                // only numbers all have the same size
+                let each = size(tag).filter(|_| tag < 7);
+                if each.is_none() {
+                    for _ in 0..count {
+                        self.skip_payload(tag)?;
+                    }
+                }
+                (each.or(Some(0)), count)
+            }
+            10 => loop {
+                let tag = self.read_u8()?;
+                if tag == 0 {
+                    return Ok(());
+                }
+                self.skip_payload(8)?;
+                self.skip_payload(tag)?;
+            },
+            _ => (size(tag_id), 1),
+        };
+        let each: usize = each.ok_or(NbtError::UnknownTag(tag_id, self.pos))?;
+        let count = usize::try_from(count).map_err(|_| NbtError::InvalidLength(count))?;
+        self.read_bytes(each.saturating_mul(count))?;
+        Ok(())
+    }
+
     fn read_payload(&mut self, tag_id: u8) -> Result<NbtTag, NbtError> {
         match tag_id {
             0 => Ok(NbtTag::End),
@@ -232,6 +293,10 @@ impl<'a> NbtReader<'a> {
                         break;
                     }
                     let name = self.read_string()?;
+                    if self.skip == Some(name.as_str()) {
+                        self.skip_payload(child_tag)?;
+                        continue;
+                    }
                     let value = self.read_payload(child_tag)?;
                     map.insert(name, value);
                 }
@@ -274,7 +339,17 @@ impl<'a> NbtReader<'a> {
 
 /// Parse a standard named root NBT tag from uncompressed big-endian bytes.
 pub fn parse_nbt(data: &[u8]) -> Result<(String, NbtTag), NbtError> {
+    read_root(NbtReader::new(data))
+}
+
+/// Like [`parse_nbt`], but without the entries called `skip`, which are never kept in memory.
+pub fn parse_nbt_without(data: &[u8], skip: &str) -> Result<(String, NbtTag), NbtError> {
     let mut reader = NbtReader::new(data);
+    reader.skip = Some(skip);
+    read_root(reader)
+}
+
+fn read_root(mut reader: NbtReader) -> Result<(String, NbtTag), NbtError> {
     let root_tag = reader.read_u8()?;
     if root_tag == 0 {
         return Ok((String::new(), NbtTag::End));

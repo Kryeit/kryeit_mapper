@@ -11,6 +11,7 @@ use rayon::prelude::*;
 use kryeit_mapper::assets::AssetStore;
 use kryeit_mapper::biome::BiomeRegistry;
 use kryeit_mapper::cull::CaveCullConfig;
+use kryeit_mapper::live::LiveConfig;
 use kryeit_mapper::markers::WorldConf;
 use kryeit_mapper::packer::{pack_region_file, PackMetrics};
 use kryeit_mapper::server::{
@@ -597,6 +598,10 @@ fn start_server(
             Vec::new()
         } else {
             args.regions.clone()
+        },
+        live: LiveConfig {
+            key: std::env::var("KRYEIT_MAPPER_LIVE_KEY").ok(),
+            bluemap: std::env::var("KRYEIT_MAPPER_BLUEMAP_LIVE").ok(),
         },
     };
     let state = ServerState::new_lazy(

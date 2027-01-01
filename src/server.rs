@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use crate::assets::AssetStore;
 use crate::biome::BiomeRegistry;
 use crate::cull::CaveCullConfig;
+use crate::live::{LiveConfig, LiveState};
 use crate::markers::WorldConf;
 use crate::packer::{pack_region_file, PackMetrics, PackedRegion};
 
@@ -31,6 +32,7 @@ pub struct ServerConfig {
     pub world_dir: Option<PathBuf>,
     pub cull_cfg: CaveCullConfig,
     pub default_regions: Vec<String>,
+    pub live: LiveConfig,
 }
 
 impl Default for ServerConfig {
@@ -42,6 +44,7 @@ impl Default for ServerConfig {
             world_dir: None,
             cull_cfg: CaveCullConfig::default(),
             default_regions: vec!["r.-1.0".to_string(), "r.0.0".to_string()],
+            live: LiveConfig::default(),
         }
     }
 }
@@ -432,6 +435,7 @@ pub struct ServerState {
     pub regions: RwLock<HashMap<(i32, i32), StoredRegion>>,
     pub catalog: RwLock<HashMap<(i32, i32), RegionSummary>>,
     pub tile_cache: Mutex<TileLruCache>,
+    live: LiveState,
     sse_clients: Mutex<Vec<mpsc::Sender<String>>>,
     shutdown: AtomicBool,
 }
@@ -453,6 +457,7 @@ impl ServerState {
         let ct_index_json =
             serde_json::to_vec(&assets.build_ct_index()).unwrap_or_else(|_| b"[]".to_vec());
         Arc::new(Self {
+            live: LiveState::new(config.live.clone(), config.world_dir.as_deref()),
             config,
             world_conf: RwLock::new(world_conf),
             biomes,
@@ -483,6 +488,7 @@ impl ServerState {
         let ct_index_json =
             serde_json::to_vec(&assets.build_ct_index()).unwrap_or_else(|_| b"[]".to_vec());
         Arc::new(Self {
+            live: LiveState::new(config.live.clone(), config.world_dir.as_deref()),
             config,
             world_conf: RwLock::new(world_conf),
             biomes,
@@ -1230,6 +1236,17 @@ fn dispatch_request(
         };
     }
 
+    let auth = req.headers.get("authorization").map(String::as_str);
+    if let Some(r) = (state.live).respond(&req.method, path, query, auth, &req.body, now_millis()) {
+        let headers: &[(&str, &str)] = if r.gzip {
+            &[("Cache-Control", "no-store"), ("Content-Encoding", "gzip")]
+        } else {
+            &[("Cache-Control", "no-store")]
+        };
+        let kind = "application/json; charset=utf-8";
+        return send_bytes(writer, r.status, kind, &r.body, headers, is_head, close);
+    }
+
     if is_get_or_head {
         return serve_static_file(writer, &state.config.web_dir, path, is_head, close);
     }
@@ -1435,8 +1452,10 @@ fn status_reason(status: u16) -> &'static str {
         204 => "No Content",
         304 => "Not Modified",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         500 => "Internal Server Error",
         _ => "OK",
     }
@@ -1666,6 +1685,7 @@ mod tests {
             world_dir: None,
             cull_cfg: CaveCullConfig::default(),
             default_regions: vec!["r.-1.0".to_string()],
+            live: LiveConfig::default(),
         };
         let state = ServerState::new(
             cfg,
@@ -1872,6 +1892,7 @@ mod tests {
                 world_dir: Some(world_dir),
                 cull_cfg: CaveCullConfig::default(),
                 default_regions: vec!["r.-1.0".to_string()],
+                live: LiveConfig::default(),
             };
             let state2 = ServerState::new(
                 cfg2,
@@ -1996,6 +2017,7 @@ mod tests {
             world_dir: None,
             cull_cfg: CaveCullConfig::default(),
             default_regions: vec![],
+            live: LiveConfig::default(),
         };
         let state = ServerState::new_lazy(
             cfg,
