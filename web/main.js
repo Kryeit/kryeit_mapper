@@ -209,7 +209,7 @@ class App {
             updatedAtMs: data.updatedAtMs,
           });
         }
-        this.renderer.updateRegion(data.rx, data.rz, data.version);
+        this.renderer.updateRegion(data.rx, data.rz, data.version, data.updatedAtMs);
         this.adapter.setRegions(this.regions);
         this.syncDebug();
       } catch (_e) { /* ignore malformed event */ }

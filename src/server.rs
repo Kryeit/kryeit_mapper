@@ -148,6 +148,15 @@ pub fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+/// When a file was last written, so that a tile keeps its address until it changes.
+pub fn modified_millis(path: &Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or_else(now_millis, |d| d.as_millis() as u64)
+}
+
 pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in bytes {
@@ -209,7 +218,6 @@ pub fn load_region_catalog(out_dir: &Path) -> io::Result<Vec<RegionSummary>> {
         .collect();
     entries.sort();
 
-    let now = now_millis();
     for path in entries {
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
@@ -255,7 +263,7 @@ pub fn load_region_catalog(out_dir: &Path) -> io::Result<Vec<RegionSummary>> {
             kt1f_bytes: kt1f_len,
             kt1b_bytes: kt1b_len,
             version: 1,
-            updated_at_ms: now,
+            updated_at_ms: modified_millis(&path),
         });
     }
 
@@ -451,6 +459,7 @@ pub struct ServerState {
     pub regions: RwLock<HashMap<(i32, i32), StoredRegion>>,
     pub catalog: RwLock<HashMap<(i32, i32), RegionSummary>>,
     pub tile_cache: Mutex<TileLruCache>,
+    index_lock: Mutex<()>,
     pub telemetry: TelemetryRegistry,
     bodies_indexed: AtomicUsize,
     live: LiveState,
@@ -487,6 +496,7 @@ impl ServerState {
             regions: RwLock::new(reg_map),
             catalog: RwLock::new(cat_map),
             tile_cache: Mutex::new(TileLruCache::new(DEFAULT_TILE_CACHE_BYTES)),
+            index_lock: Mutex::new(()),
             telemetry: TelemetryRegistry::new(),
             bodies_indexed: AtomicUsize::new(bodies_indexed),
             sse_clients: Mutex::new(Vec::new()),
@@ -523,6 +533,7 @@ impl ServerState {
             regions: RwLock::new(HashMap::new()),
             catalog: RwLock::new(cat_map),
             tile_cache: Mutex::new(TileLruCache::new(max_cache_bytes)),
+            index_lock: Mutex::new(()),
             telemetry: TelemetryRegistry::new(),
             bodies_indexed: AtomicUsize::new(bodies_indexed),
             sse_clients: Mutex::new(Vec::new()),
@@ -605,6 +616,31 @@ impl ServerState {
         Some((arc, etag, TileOutcome::Miss))
     }
 
+    /// Whether `?v={version}-{updatedAtMs}` names the tiles as they are now. Ask before reading
+    /// them: a repack in between then only puts newer bytes under an address nobody asks for again.
+    fn is_current_tile(&self, rx: i32, rz: i32, query: &str) -> bool {
+        let Some(v) = query.split('&').find_map(|p| p.strip_prefix("v=")) else {
+            return false;
+        };
+        let cat = self.catalog.read().unwrap();
+        cat.get(&(rx, rz))
+            .is_some_and(|r| v == format!("{}-{}", r.version, r.updated_at_ms))
+    }
+
+    /// Keep the index in step with repacked tiles. Otherwise a restart would bring back the old
+    /// version, and with it the address under which browsers still have the old tiles.
+    fn update_index(&self) {
+        let Some(out_dir) = &self.config.out_dir else {
+            return;
+        };
+        let _one_at_a_time = self.index_lock.lock().unwrap();
+        if out_dir.join(REGIONS_INDEX_FILENAME).is_file() {
+            if let Err(e) = save_regions_index(out_dir, &self.region_summaries()) {
+                eprintln!("warn: could not update {REGIONS_INDEX_FILENAME}: {e}");
+            }
+        }
+    }
+
     pub fn broadcast_sse(&self, event: &str, data_json: &str) {
         self.telemetry.record_sse_event(event);
         let msg = format!("event: {event}\ndata: {data_json}\n\n");
@@ -654,6 +690,7 @@ impl ServerState {
             }
             sum
         };
+        self.update_index();
 
         let payload = json!({
             "rx": summary.rx,
@@ -1371,6 +1408,7 @@ fn dispatch_request(
                 _ => None,
             };
             if let Some((kind, label)) = kind_opt {
+                let keep = state.is_current_tile(rx, rz, query);
                 if let Some((bytes, etag, source_outcome)) =
                     state.read_tile_bytes_tracked(rx, rz, kind)
                 {
@@ -1380,13 +1418,13 @@ fn dispatch_request(
                             TileOutcome::NotModified,
                             Some(t0.elapsed()),
                         );
-                        let n = send_304(writer, &etag, close)?;
+                        let n = send_304(writer, &etag, keep, close)?;
                         return Ok((Route::Tiles, 304, n));
                     }
                     state
                         .telemetry
                         .record_tile(label, source_outcome, Some(t0.elapsed()));
-                    let n = send_binary_tile(writer, &bytes, &etag, is_head, close)?;
+                    let n = send_binary_tile(writer, &bytes, &etag, keep, is_head, close)?;
                     return Ok((Route::Tiles, 200, n));
                 }
                 state
@@ -1417,6 +1455,7 @@ fn dispatch_request(
         let rest = &path["/biomes/".len()..];
         if let Some((rx, rz, ext)) = parse_tile_filename(rest) {
             if ext == "kt1b" {
+                let keep = state.is_current_tile(rx, rz, query);
                 if let Some((bytes, etag, source_outcome)) =
                     state.read_tile_bytes_tracked(rx, rz, TileKind::Kt1b)
                 {
@@ -1426,7 +1465,7 @@ fn dispatch_request(
                             TileOutcome::NotModified,
                             Some(t0.elapsed()),
                         );
-                        let n = send_304(writer, &etag, close)?;
+                        let n = send_304(writer, &etag, keep, close)?;
                         return Ok((Route::Biomes, 304, n));
                     }
                     state.telemetry.record_tile(
@@ -1434,7 +1473,7 @@ fn dispatch_request(
                         source_outcome,
                         Some(t0.elapsed()),
                     );
-                    let n = send_binary_tile(writer, &bytes, &etag, is_head, close)?;
+                    let n = send_binary_tile(writer, &bytes, &etag, keep, is_head, close)?;
                     return Ok((Route::Biomes, 200, n));
                 }
                 state.telemetry.record_tile(
@@ -1814,13 +1853,23 @@ fn send_301(writer: &mut TcpStream, location: &str, close: bool) -> io::Result<u
     Ok(resp.len())
 }
 
-fn send_304(writer: &mut TcpStream, etag: &str, close: bool) -> io::Result<usize> {
+/// `keep`: the address names exactly this version, so it never has to be asked for again.
+fn tile_cache_control(keep: bool) -> &'static str {
+    if keep {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
+}
+
+fn send_304(writer: &mut TcpStream, etag: &str, keep: bool, close: bool) -> io::Result<usize> {
+    let cache = tile_cache_control(keep);
     let conn = if close { "close" } else { "keep-alive" };
     let resp = format!(
         "HTTP/1.1 304 Not Modified\r\n\
          Access-Control-Allow-Origin: *\r\n\
          ETag: {etag}\r\n\
-         Cache-Control: no-store\r\n\
+         Cache-Control: {cache}\r\n\
          Content-Length: 0\r\n\
          Connection: {conn}\r\n\r\n"
     );
@@ -1833,6 +1882,7 @@ fn send_binary_tile(
     writer: &mut TcpStream,
     bytes: &[u8],
     etag: &str,
+    keep: bool,
     is_head: bool,
     close: bool,
 ) -> io::Result<usize> {
@@ -1841,7 +1891,7 @@ fn send_binary_tile(
         200,
         "application/octet-stream",
         bytes,
-        &[("ETag", etag), ("Cache-Control", "no-store")],
+        &[("ETag", etag), ("Cache-Control", tile_cache_control(keep))],
         is_head,
         close,
     )
@@ -2120,8 +2170,36 @@ mod tests {
         assert!(hdrs.contains_key("etag"));
         assert_eq!(
             hdrs.get("cache-control").map(|s| s.as_str()),
-            Some("no-store")
+            Some("no-cache")
         );
+
+        // Kept for good only under the address of the current version
+        let current = {
+            let r = &state.region_summaries()[0];
+            format!("{}-{}", r.version, r.updated_at_ms)
+        };
+        for (path, v, want) in [
+            (
+                "tiles/-1.0.kt1r",
+                &*current,
+                "public, max-age=31536000, immutable",
+            ),
+            (
+                "biomes/-1.0.kt1b",
+                &*current,
+                "public, max-age=31536000, immutable",
+            ),
+            ("tiles/-1.0.kt1r", "1-1", "no-cache"),
+        ] {
+            let (st, hdrs, _) = http_roundtrip(
+                addr,
+                &format!(
+                    "GET /{path}?v={v} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                ),
+            );
+            assert_eq!(st, 200);
+            assert_eq!(hdrs.get("cache-control").map(|s| s.as_str()), Some(want));
+        }
 
         let (st, _, body) = http_roundtrip(
             addr,
@@ -2411,6 +2489,18 @@ mod tests {
         assert_eq!(st, 200);
         let ct_json: Value = serde_json::from_slice(&ct_body).unwrap();
         assert!(ct_json.is_array());
+
+        // A repacked region keeps its new version over a restart
+        {
+            let mut cat = state.catalog.write().unwrap();
+            let r = cat.get_mut(&(0, 0)).unwrap();
+            r.version = 2;
+            r.updated_at_ms = 1234;
+        }
+        state.update_index();
+        let reloaded = load_region_catalog(&out_dir).unwrap();
+        let r = reloaded.iter().find(|r| (r.rx, r.rz) == (0, 0)).unwrap();
+        assert_eq!((r.version, r.updated_at_ms), (2, 1234));
 
         srv.shutdown();
         let _ = fs::remove_dir_all(&web_dir);
