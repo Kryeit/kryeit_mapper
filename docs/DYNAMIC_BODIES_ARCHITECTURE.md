@@ -44,16 +44,16 @@ All fields little-endian, using the same length-prefixed raw-deflate part framin
   - `u16 version` (`1`)
   - `u8 kind` (`1 = sable_sublevel`, `2 = train_carriage`, `3 = contraption`)
   - `f32[3] pivot_offset` (local origin / rotation anchor in block coords)
-  - `i32[3] min_block`, `i32[3] max_block` (local AABB for frustum/distance culling)
-  - Region-style block-state palette: `u16 count`, then `count` UTF-8 `"namespace:block,k=v,..."` strings (`0` = air).
-  - Optional Copycat mimic table: `u16 override_count`, mapping local block positions or synthetic palette IDs to resolved mimic blockstate strings (extracted from `Data.Material` / `UpdateTag.material_data`).
+  - `i32[3] min_block`, `i32[3] max_block` (exclusive; local AABB for frustum/distance culling)
+  - Block-state palette: `u16 count`, then per state `u16 length` + UTF-8 `"namespace:block,k=v,..."`. State id `n` is entry `n - 1` (`0` = air).
+  - Copycats are palette entries of their own, `"<copycat state>|<mimicked state>"`, the same strings `KT1r` uses, so no override table is needed.
 - **Part 1 (Sections — raw deflate):**
   - `u16 section_count`
   - For each non-empty `16×16×16` local section:
     - `i16 sx, sy, sz` (local section coords)
     - `u16 n` (unique states in section)
     - `n × u16` (indices into Part 0 palette)
-    - If `n > 1`: `4096` local indices (`u8` if `n <= 256`, else `u16`)
+    - If `n > 1`: `4096` local indices (`u8` if `n <= 256`, else `u16`), ordered `(y << 8) | (z << 4) | x`
 
 **Why `KT1d` works cleanly:**
 - `terrain-worker.js` can decode and greedy-mesh `KT1d` using the exact same section mesher, `uvec2` quad packer, and `asset-worker.js` `MessageChannel` model/texture lookup as `KT1r`.
@@ -87,7 +87,8 @@ All fields little-endian, using the same length-prefixed raw-deflate part framin
     ]
   }
   ```
-- **`GET /api/bodies/{id}/{content_hash}.kt1d`**: Immutable content-addressed geometry (`Cache-Control: public, max-age=31536000, immutable`).
+  *Today only parked Sable ships are listed, without `motion`, `t`, `vel` and `angVel`. World position of a local point `p`: `quat * (p - pivot) + pos`.*
+- **`GET /bodies/{content_hash}.kt1d`**: Immutable content-addressed geometry (`Cache-Control: public, max-age=31536000, immutable`).
 - **`POST /api/bodies/poses`** *(local/internal token auth)*: Accepts `0.5–1 Hz` compressed pose delta batches from a lightweight read-only NeoForge server mod, updates in-memory state + persists parked poses to a small snapshot file, and broadcasts via SSE.
 - **SSE on existing `GET /api/events`:**
   - `event: body_poses` — compact delta array of moving body transforms (`id, t, pos, quat, vel, angVel` or parametric `angle0, omega`).

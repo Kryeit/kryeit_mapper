@@ -171,6 +171,7 @@ export class MarkerOverlay {
   selectMarker(marker, set = null) {
     this.selectedMarker = marker || null;
     this.selectedSet = set || null;
+    this.host.emit('marker:selected', { marker: this.selectedMarker, set: this.selectedSet });
     if (!marker) {
       this.card.classList.add('hidden');
       this.scheduleRender();

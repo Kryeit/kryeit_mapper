@@ -10,7 +10,9 @@ use rayon::prelude::*;
 
 use kryeit_mapper::assets::AssetStore;
 use kryeit_mapper::biome::BiomeRegistry;
+use kryeit_mapper::bodies::pack_bodies;
 use kryeit_mapper::cull::CaveCullConfig;
+use kryeit_mapper::live::LiveConfig;
 use kryeit_mapper::markers::WorldConf;
 use kryeit_mapper::packer::{pack_region_file, PackMetrics};
 use kryeit_mapper::server::{
@@ -215,7 +217,16 @@ fn try_load_existing_up_to_date(
     rz: i32,
     mca_path: &Path,
 ) -> Option<RegionSummary> {
-    let mca_mtime = fs::metadata(mca_path).ok()?.modified().ok()?;
+    let mut mca_mtime = fs::metadata(mca_path).ok()?.modified().ok()?;
+    // Assembled contraptions are in the entity file of the same name. One that only reaches in
+    // from a neighbouring region is picked up the next time this region changes.
+    let entities = mca_path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|dim| fs::metadata(dim.join("entities").join(mca_path.file_name()?)).ok());
+    if let Some(t) = entities.and_then(|m| m.modified().ok()) {
+        mca_mtime = mca_mtime.max(t);
+    }
     let prefix = format!("{rx}.{rz}");
     let p_r = out_dir.join(format!("{prefix}.kt1r"));
     let p_f = out_dir.join(format!("{prefix}.kt1f"));
@@ -479,6 +490,12 @@ fn run_pack(
         )
     })?;
 
+    let bodies = pack_bodies(&world_dir, &args.out)
+        .with_context(|| format!("failed writing ships to {}", args.out.display()))?;
+    if !bodies.is_empty() {
+        println!("Packed {} ship(s).", bodies.len());
+    }
+
     let elapsed_s = total_t0.elapsed().as_secs_f64();
     let out_mb = total_out_bytes.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
     println!(
@@ -597,6 +614,10 @@ fn start_server(
             Vec::new()
         } else {
             args.regions.clone()
+        },
+        live: LiveConfig {
+            key: std::env::var("KRYEIT_MAPPER_LIVE_KEY").ok(),
+            bluemap: std::env::var("KRYEIT_MAPPER_BLUEMAP_LIVE").ok(),
         },
     };
     let state = ServerState::new_lazy(

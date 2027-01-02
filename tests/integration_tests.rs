@@ -793,6 +793,7 @@ fn integration_markers_and_http_sse_end_to_end_contract() {
         world_dir: Some(world_dir()),
         cull_cfg: CaveCullConfig::default(),
         default_regions: vec!["r.-1.0".to_string(), "r.0.0".to_string()],
+        live: Default::default(),
     };
     let state = ServerState::new(cfg, world_conf, biomes, assets, regions);
     let server = RunningServer::spawn(Arc::clone(&state)).expect("spawn HTTP server");
@@ -991,6 +992,7 @@ fn integration_markers_and_http_sse_end_to_end_contract() {
         world_dir: None,
         cull_cfg: CaveCullConfig::default(),
         default_regions: vec![],
+        live: Default::default(),
     };
     let lazy_state = ServerState::new_lazy(
         lazy_cfg,

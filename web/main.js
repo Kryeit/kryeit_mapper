@@ -54,10 +54,11 @@ class App {
 
   async init() {
     try {
-      const [cfg, regions, markers] = await Promise.all([
+      const [cfg, regions, markers, bodies] = await Promise.all([
         fetch('/api/config', { cache: 'no-store' }).then(r => (r.ok ? r.json() : {})),
         fetch('/api/regions', { cache: 'no-store' }).then(r => (r.ok ? r.json() : [])),
         fetch('/api/markers', { cache: 'no-store' }).then(r => (r.ok ? r.json() : {})),
+        fetch('/api/bodies', { cache: 'no-store' }).then(r => (r.ok ? r.json() : {})).catch(() => ({})),
       ]);
 
       this.config = cfg;
@@ -65,6 +66,7 @@ class App {
       const sky = parseSkyColor(cfg.skyColor);
       this.renderer.setSky(sky);
       this.renderer.setRegions(this.regions, { sky, cut: 0 });
+      this.renderer.setBodies(bodies.bodies || []);
       this.adapter.setRegions(this.regions);
 
       // Only apply default camera if URL hash didn't already position the camera
@@ -127,8 +129,11 @@ class App {
 
     this.markerSetsCount = setsCount;
     this.markerCount = totalMarkers;
-    this.borderBounds = borderBounds;
-    this.renderer.setBorder(borderBounds, this.showBorder);
+    // without one in the markers, the border that came with /api/claims stays
+    if (borderBounds) {
+      this.borderBounds = borderBounds;
+      this.renderer.setBorder(borderBounds, this.showBorder);
+    }
     this.adapter.setRawMarkers(raw);
     this.syncDebug();
   }

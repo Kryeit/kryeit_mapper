@@ -1131,6 +1131,74 @@
     return await r.arrayBuffer();
   }
 
+  /* ── Moving Bodies (KT1d: one ship in its own block space) ── */
+  const KT_BODY = 0x6431544b; // "KT1d" LE
+
+  async function openKt1d(buf) {
+    const d = new Uint8Array(buf), v = new DataView(buf);
+    if (d.length < 12 || v.getUint32(0, true) !== KT_BODY) throw Error('invalid KT1d magic');
+    const parts = [];
+    for (let p = 4; p < d.length;) {
+      if (p + 4 > d.length) throw Error('damaged KT1d');
+      const n = v.getUint32(p, true);
+      p += 4;
+      if (n > d.length - p) throw Error('damaged KT1d length');
+      parts.push(d.subarray(p, p + n));
+      p += n;
+    }
+    if (parts.length !== 2) throw Error('unexpected KT1d part count');
+    const [head, body] = await Promise.all(parts.map(unzipRaw));
+
+    const hv = new DataView(head.buffer, head.byteOffset, head.byteLength);
+    if (hv.getUint16(0, true) !== 1) throw Error('unknown KT1d version');
+    const count = hv.getUint16(39, true);
+    const ids = new Uint16Array(count + 1);
+    for (let i = 1, p = 41; i <= count; i++) {
+      const l = hv.getUint16(p, true);
+      const key = td.decode(head.subarray(p + 2, p + 2 + l));
+      p += 2 + l;
+      ids[i] = stateId.get(key) ?? newState(key);
+    }
+    if (fresh.length) await learnAll();
+    for (let i = 1; i <= count; i++) if (gone[ids[i]] === 1) ids[i] = 0;
+
+    const bv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const secs = [];
+    let p = 2, w = 1, h = 1;
+    for (let left = bv.getUint16(0, true); left > 0; left--) {
+      const x = bv.getInt16(p, true), y = bv.getInt16(p + 2, true), z = bv.getInt16(p + 4, true);
+      const n = bv.getUint16(p + 6, true);
+      p += 8;
+      const local = new Uint16Array(n);
+      for (let i = 0; i < n; i++, p += 2) local[i] = ids[bv.getUint16(p, true)];
+      let sec = local[0];
+      if (n > 1) {
+        sec = new Uint16Array(4096);
+        const wide = n > 256;
+        for (let i = 0; i < 4096; i++) sec[i] = local[wide ? bv.getUint16(p + i * 2, true) : body[p + i]];
+        p += wide ? 8192 : 4096;
+      }
+      secs.push([x, y, z, sec]);
+      w = Math.max(w, x + 1, z + 1);
+      h = Math.max(h, y + 1);
+    }
+    const grid = new Array(w * w * h).fill(0);
+    for (const [x, y, z, sec] of secs) grid[(y * w + z) * w + x] = sec;
+    return { grid, w, h };
+  }
+
+  /** Mesh a ship at full detail, in the same 128x128 cells as the terrain. */
+  async function meshBody(g, connected) {
+    const pieces = [];
+    for (let z = 0; z < g.w; z += 8) for (let x = 0; x < g.w; x += 8) {
+      const x1 = Math.min(g.w, x + 8), z1 = Math.min(g.w, z + 8);
+      const t = connected ? (await connectGridWindow(g, x, x1, z, z1)).g : g;
+      const piece = mesh(t, 0, x, x1, z, z1, false, null);
+      if (piece.q.length) pieces.push({ x: x * 16, z: z * 16, piece });
+    }
+    return pieces;
+  }
+
   /* ── Worker Loop ── */
   if (typeof WorkerGlobalScope !== 'undefined' && G instanceof WorkerGlobalScope) {
     let port = null, lastReq = 0, line = Promise.resolve();
@@ -1187,6 +1255,16 @@
           G.postMessage(
             { id: m.id, op: 'fine', rx: m.rx, rz: m.rz, version: m.version, cell: m.cell, level: m.level, piece, ms: performance.now() - t0 },
             [piece.q.buffer, piece.tint.buffer],
+          );
+          return;
+        }
+        if (m.op === 'body') {
+          const r = await fetch(`/bodies/${m.hash}.kt1d`);
+          if (!r.ok) throw Error(`HTTP ${r.status} for ship ${m.hash}`);
+          const pieces = await meshBody(await openKt1d(await r.arrayBuffer()), m.connected !== false);
+          G.postMessage(
+            { id: m.id, op: 'body', pieces, ms: performance.now() - t0 },
+            pieces.flatMap(({ piece }) => [piece.q.buffer, piece.tint.buffer]),
           );
           return;
         }
