@@ -652,6 +652,8 @@
     let layers = 0, nMat = 0, nDef = 0;
     let outT = [], outM = [], outD = [];
     const mats = new Map(), defs = new Map(), sameLayer = new Map();
+    // Solid-color (mode 3) materials `[id, r, g, b]` for nearest-color fallback if nMat ever saturates.
+    const solidMats = [];
 
     function allocLayer(t) {
       if (t.layer === -1 && t.id && t.id.startsWith('ct ')) {
@@ -689,10 +691,19 @@
       const tint = isBiome ? [255, 255, 255] : (o.tint || [255, 255, 255]);
       const l = o.t ? allocLayer(o.t) : -2;
       const baseRgb = o.rgb || (o.t && o.t.avg) || [128, 128, 128];
-      const finalRgb = isBiome
+      let finalRgb = isBiome
         ? baseRgb
         : [(baseRgb[0] * tint[0]) / 255, (baseRgb[1] * tint[1]) / 255, (baseRgb[2] * tint[2]) / 255];
       const mode = l < 0 ? 3 : o.mode;
+      if (mode === 3) {
+        // Solid-color (mode 3) materials ignore mat.y in the fragment shader; quantize RGB
+        // to 5-bit steps so far-LOD solid faces share slots instead of exhausting the 8192 cap.
+        finalRgb = [
+          Math.min(255, Math.round(finalRgb[0] / 8) * 8),
+          Math.min(255, Math.round(finalRgb[1] / 8) * 8),
+          Math.min(255, Math.round(finalRgb[2] / 8) * 8),
+        ];
+      }
       const w0 = (
         (l < 0 ? 0 : l) |
         (l < 0 ? 0 : ((o.turn || 0) << 12) | ((o.flip || 0) << 14)) |
@@ -700,15 +711,26 @@
         ((o.random && l >= 0 ? 1 : 0) << 18) |
         ((o.liquid || 0) << 19)
       ) >>> 0;
-      const yWord = isBiome ? 0xffffffff : packRgb(tint);
+      const yWord = (isBiome || mode === 3) ? 0xffffffff : packRgb(tint);
       const zWord = packRgb(finalRgb);
       const key = `${w0} ${yWord} ${zWord}`;
       let m = mats.get(key);
       if (m === undefined || o.liquid) {
-        if (nMat >= 8190) return 0;
+        if (nMat >= 8190) {
+          // Graceful nearest-color fallback instead of silently painting random material 0.
+          let best = 0, bestDist = Infinity;
+          for (let i = 0; i < solidMats.length; i++) {
+            const sm = solidMats[i];
+            const dr = sm[1] - finalRgb[0], dg = sm[2] - finalRgb[1], db = sm[3] - finalRgb[2];
+            const d2 = dr * dr + dg * dg + db * db;
+            if (d2 < bestDist) { bestDist = d2; best = sm[0]; }
+          }
+          return best;
+        }
         m = nMat++;
         mats.set(key, m);
         outM.push(w0, yWord, zWord, 0);
+        if (mode === 3) solidMats.push([m, finalRgb[0], finalRgb[1], finalRgb[2]]);
         if (o.liquid) {
           nMat++;
           outM.push((w0 | (1 << 20)) >>> 0, yWord, zWord, 0);
@@ -1569,7 +1591,9 @@
     });
 
     async function joint(key) {
-      if (layers >= maxLayers - Math.min(200, Math.floor(maxLayers / 6))) return null;
+      // Reserve texture layers and material table slots for base blocks & dynamic KT1d bodies
+      // so connected-texture variants can never starve Copycat disguises or ships.
+      if (layers >= maxLayers - Math.min(400, Math.floor(maxLayers / 4)) || nMat >= 6500) return null;
       const partsKey = key.split('|');
       const lookIdx = Number(partsKey[1]);
       const maskVal = Number(partsKey[3]);

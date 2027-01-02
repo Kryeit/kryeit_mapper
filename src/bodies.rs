@@ -239,6 +239,7 @@ fn read_ship(tag: &Compound, min_section: i32) -> Option<Ship> {
     }
 
     // A copycat is a state of its own: `state|what it looks like`.
+    drop(id_of);
     for m in materials {
         let (x, z) = (m.x.rem_euclid(plot_blocks), m.z.rem_euclid(plot_blocks));
         let at = ((m.y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize;
@@ -246,16 +247,36 @@ fn read_ship(tag: &Compound, min_section: i32) -> Option<Ship> {
             continue;
         };
         if section[at] != 0 {
-            let state = &palette[section[at] as usize - 1];
-            let state = format!("{state}|{}", m.override_str);
-            let known = palette.iter().position(|s| *s == state);
-            section[at] = known.unwrap_or_else(|| {
-                palette.push(state);
-                palette.len() - 1
-            }) as u16
-                + 1;
+            let base = &palette[section[at] as usize - 1];
+            if base.contains('|') {
+                continue;
+            }
+            let state = format!("{base}|{}", m.override_str);
+            section[at] = *ids.entry(state).or_insert_with_key(|s| {
+                palette.push(s.clone());
+                palette.len() as u16
+            });
         }
     }
+
+    // Compact the palette so undisguised copycat base states whose voxels were all overridden
+    // are not emitted into the KT1d header (avoids compiling unused states in asset-worker).
+    let mut remap = vec![0u16; palette.len() + 1];
+    let mut compact_palette = Vec::new();
+    for voxels in sections.values_mut() {
+        for v in voxels.iter_mut() {
+            if *v == 0 {
+                continue;
+            }
+            let old = *v as usize;
+            if remap[old] == 0 {
+                compact_palette.push(palette[old - 1].clone());
+                remap[old] = compact_palette.len() as u16;
+            }
+            *v = remap[old];
+        }
+    }
+    let palette = compact_palette;
 
     let mut origin = [i32::MAX; 3];
     for at in sections.keys() {
@@ -600,6 +621,138 @@ mod tests {
         assert_eq!(head[..7], [1, 0, 1, 0, 0, 0x20, 0x40]); // version 1, kind 1, 2.5
         assert_eq!(body[..10], [2, 0, 0, 0, 0, 0, 0, 0, 3, 0]); // 2 sections, 0 0 0, 3 states
         assert_eq!(body.len(), 2 + 2 * (6 + 2 + 3 * 2 + 4096));
+    }
+
+    #[test]
+    fn copycat_disguises_compact_unused_palette_and_support_multistate() {
+        let mut data = [0u64; 256];
+        // Voxel (1, 2, 3): copycat_panel -> disguised as railways:diorite_plated_locometal
+        // Voxel (2, 2, 3): copycat_slab  -> multi-slot material_data (bottom + top)
+        // Voxel (3, 2, 3): copycat_step  -> undisguised (Material = create:copycat_base)
+        for (x, state) in [(1, 1u64), (2, 2u64), (3, 3u64)] {
+            let at = 2 << 8 | 3 << 4 | x;
+            data[at / 16] |= state << (at % 16 * 4);
+        }
+        let mut longs = name(12, "data");
+        longs.extend(256i32.to_be_bytes());
+        data.iter().for_each(|d| longs.extend(d.to_be_bytes()));
+
+        let pal_entries = [
+            item(&[string("Name", "minecraft:air")]),
+            item(&[string("Name", "create:copycat_panel")]),
+            item(&[
+                string("Name", "copycats:copycat_slab"),
+                compound(
+                    "Properties",
+                    &[
+                        string("axis", "y"),
+                        string("type", "double"),
+                        string("waterlogged", "false"),
+                    ],
+                ),
+            ]),
+            item(&[string("Name", "create:copycat_step")]),
+        ];
+        let sec = compound(
+            "8",
+            &[compound(
+                "block_states",
+                &[list("palette", 10, &pal_entries), longs],
+            )],
+        );
+
+        let be_panel = item(&[
+            string("id", "create:copycat"),
+            int("x", PLOT + 1024 + 1),
+            int("y", 66),
+            int("z", -PLOT + 1008 + 3),
+            compound(
+                "Material",
+                &[string("Name", "railways:diorite_plated_locometal")],
+            ),
+        ]);
+        let be_slab = item(&[
+            string("id", "copycats:multistate_copycat"),
+            int("x", PLOT + 1024 + 2),
+            int("y", 66),
+            int("z", -PLOT + 1008 + 3),
+            compound(
+                "material_data",
+                &[
+                    compound(
+                        "bottom",
+                        &[compound(
+                            "material",
+                            &[string("Name", "railways:diorite_plated_locometal")],
+                        )],
+                    ),
+                    compound(
+                        "top",
+                        &[compound(
+                            "material",
+                            &[string("Name", "minecraft:deepslate_tiles")],
+                        )],
+                    ),
+                ],
+            ),
+        ]);
+        let be_base = item(&[
+            string("id", "create:copycat"),
+            int("x", PLOT + 1024 + 3),
+            int("y", 66),
+            int("z", -PLOT + 1008 + 3),
+            compound("Material", &[string("Name", "create:copycat_base")]),
+        ]);
+
+        let chunk = compound(
+            &(63i64 << 32 | 64).to_string(),
+            &[
+                compound("sections", &[sec]),
+                list("block_entities", 10, &[be_panel, be_slab, be_base]),
+            ],
+        );
+        let pivot = [PLOT as f64 + 1026.5, 70.0, -PLOT as f64 + 1010.5];
+        let raw = compound(
+            "",
+            &[
+                ints("uuid", &[42, 0, 0, 1]),
+                compound("plot", &[int("log_size", 7), compound("chunks", &[chunk])]),
+                compound(
+                    "pose",
+                    &[
+                        doubles("position", &["x", "y", "z"], &[-11250.0, 71.0, -8292.0]),
+                        doubles("orientation", &["x", "y", "z", "w"], &[0.0, 0.0, 0.0, 1.0]),
+                        doubles("rotation_point", &["x", "y", "z"], &pivot),
+                    ],
+                ),
+            ],
+        );
+
+        let (_, NbtTag::Compound(tag)) = parse_nbt(&raw).unwrap() else {
+            panic!("expected root compound");
+        };
+        let s = read_ship(&tag, SECTION_MIN_Y as i32).expect("ship should parse");
+        let at = |x: usize| match s.sections[&[0, 0, 0]][2 << 8 | 3 << 4 | x] {
+            0 => "",
+            id => &s.palette[id as usize - 1],
+        };
+
+        assert_eq!(
+            at(1),
+            "create:copycat_panel|>railways:diorite_plated_locometal"
+        );
+        assert_eq!(
+            at(2),
+            "copycats:copycat_slab,axis=y,type=double,waterlogged=false|bottom>railways:diorite_plated_locometal|top>minecraft:deepslate_tiles"
+        );
+        assert_eq!(at(3), "create:copycat_step");
+        // Unused undisguised panel and slab entries must be compacted out of the palette.
+        assert_eq!(s.palette.len(), 3);
+        assert!(!s.palette.iter().any(|p| p == "create:copycat_panel"));
+        assert!(!s
+            .palette
+            .iter()
+            .any(|p| p == "copycats:copycat_slab,axis=y,type=double,waterlogged=false"));
     }
 
     /// `KRYEIT_DIMENSION=<dir> cargo test real_ship_files -- --ignored --nocapture`
