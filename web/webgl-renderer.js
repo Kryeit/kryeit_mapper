@@ -5,6 +5,8 @@
    off-main-thread asset/terrain worker pool via MessageChannel, and atomic GPU
    buffer swaps on SSE region_updated events. */
 
+import { BASE_URL, appUrl } from './base-url.js';
+
 const VS = `#version 300 es
 precision highp float;
 precision highp int;
@@ -28,6 +30,16 @@ flat out uint vBiomeTint;
 out vec2 uv;
 out vec2 at;
 out vec3 rel;
+
+#ifdef BODY
+// A ship: p + off is in its own blocks, then turned and placed in the world.
+uniform mat3 uRot;
+uniform vec3 uPos, uPivot;
+vec3 place(vec3 p) { return uRot * (p + off - uPivot) + uPos; }
+float lit(vec3 n) { return dot(n * n, vec3(0.6, n.y > 0.0 ? 1.0 : 0.5, 0.8)); }
+#else
+vec3 place(vec3 p) { return p + off; }
+#endif
 
 vec4 D(int i, int k) {
   return texelFetch(defs, ivec2((i & 255) * 6 + k, i >> 8), 0);
@@ -57,24 +69,36 @@ void main() {
     int c = gl_VertexID == 2 ? 3 : gl_VertexID == 3 ? 2 : gl_VertexID;
     vec4 q = D(i, c), n = D(i, 5);
     p += q.xyz;
-    rel = p + off;
+    rel = place(p);
+    shade = abs(n.w);
+#ifdef BODY
+    bool flatLit = abs(shade - lit(n.xyz)) > 0.01;
+    n.xyz = uRot * n.xyz;
+    if (!flatLit) shade = lit(n.xyz);
+#endif
     if (n.w > 0.0 && (uOrtho > 0.5 ? n.y < -0.01 : dot(n.xyz, rel) >= 0.0)) {
       gl_Position = none;
       return;
     }
     vec4 vs = D(i, 4);
     uv = vec2(q.w, c == 0 ? vs.x : c == 1 ? vs.y : c == 2 ? vs.z : vs.w);
-    shade = abs(n.w);
     gl_Position = VP * vec4(rel, 1.0);
     return;
   }
 
-  vec3 q = p + off;
+  vec3 q = place(p);
   float iu = float(gl_VertexID & 1);
   float iv = float(gl_VertexID >> 1);
   float w = float((K & 15u) + 1u) * S;
   float h = float(((K >> 4u) & 15u) + 1u) * S;
   bool top = ((mat.x >> 20u) & 1u) == 1u;
+#ifdef BODY
+  vec3 N = uRot[f < 2 ? 0 : f < 4 ? 1 : 2] * ((f & 1) == 0 ? 1.0 : -1.0);
+  if (uOrtho > 0.5 ? N.y < 0.01 : dot(N, q) >= 0.0) {
+    gl_Position = none;
+    return;
+  }
+#else
   if (uOrtho > 0.5) {
     if (f != 2) {
       gl_Position = none;
@@ -87,6 +111,7 @@ void main() {
       return;
     }
   }
+#endif
   float e = ((mat.x >> 16u) & 3u) == 2u ? 0.0 : (uOrtho > 0.5 ? grow : length(q) * grow);
   float u = iu * w + (iu * 2.0 - 1.0) * e;
   float v = iv * h + (iv * 2.0 - 1.0) * (iv > 0.5 && (f < 2 || f > 3) ? 0.0 : e);
@@ -102,8 +127,12 @@ void main() {
      : vec2(-p.z, -p.y);
   ao = vec4((K >> 8u) & 3u, (K >> 10u) & 3u, (K >> 12u) & 3u, (K >> 14u) & 3u);
   at = vec2(iu, iv);
+#ifdef BODY
+  shade = lit(N);
+#else
   shade = f == 2 ? (cut > 0.0 && Y >= cut ? 0.38 : 1.0) : f == 3 ? 0.5 : f < 2 ? 0.6 : 0.8;
-  rel = p + off;
+#endif
+  rel = place(p);
   gl_Position = VP * vec4(rel, 1.0);
 }`;
 
@@ -168,6 +197,8 @@ void main() {
   float f = 1.0 - exp(-length(rel) * fog.a);
   o = vec4(mix(c.rgb, fog.rgb, f), c.a);
 }`;
+
+const BVS = VS.replace('\n', '\n#define BODY\n');
 
 const PVS = `#version 300 es
 void main() {
@@ -299,6 +330,8 @@ const JOBS = 2;
 const HELD = 2;
 const DEFAULT_SKY = [0.49, 0.67, 1.0];
 const SEA = 62;
+const BODY_SHOW = 4, BODY_LOAD = 12; // size on screen in pixels: drawn from, mesh fetched from
+const BODY_KEEP = 96e6; // bytes of ship meshes kept on the GPU
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
 export class TerrainRenderer {
@@ -313,6 +346,11 @@ export class TerrainRenderer {
     this.ids = 0;
     this.connectedTextures = true;
     this.maxLoadedRough = 196;
+    this.bodies = [];
+    this.bodiesEnabled = true;
+    this.bodyMeshes = new Map(); // content hash -> mesh, shared by equal ships
+    this.farBytes = 0;
+    this.errorCounts = { webgl: 0, worker: 0, fetch: 0 };
 
     let why = '';
     const note = e => { why = e.statusMessage || why; };
@@ -322,11 +360,15 @@ export class TerrainRenderer {
       canvas.getContext('webgl2', { ...want, powerPreference: 'high-performance' }) ||
       canvas.getContext('webgl2', want);
     canvas.removeEventListener('webglcontextcreationerror', note);
-    if (!gl) throw Object.assign(Error(why || 'WebGL2 unavailable'), { noWebGL: true });
+    if (!gl) {
+      this.errorCounts.webgl++;
+      throw Object.assign(Error(why || 'WebGL2 unavailable'), { noWebGL: true });
+    }
 
     canvas.addEventListener('webglcontextlost', e => {
       e.preventDefault();
       this.dead = true;
+      this.errorCounts.webgl++;
       if (opts.onStatus) opts.onStatus({ lost: true });
     });
 
@@ -356,6 +398,7 @@ export class TerrainRenderer {
     };
     this.assetReady = false;
     this.borderBounds = null;
+    this.overlays = []; // what extensions draw: {tick(t) -> needs a new picture?, scene(v, fog), paint(v)}
     this.showBorder = true;
 
     this.setup();
@@ -382,6 +425,27 @@ export class TerrainRenderer {
   }
 
   touch() { this.dirty = true; }
+
+  /** Calls one step of every overlay. One that throws is dropped, the map itself goes on. */
+  runOverlays(step, ...args) {
+    let any = false;
+    for (const o of this.overlays) {
+      try {
+        if (o[step]?.(...args)) any = true;
+      } catch (e) {
+        console.error('[map overlay]', e);
+        this.overlays = this.overlays.filter(l => l !== o);
+      }
+    }
+    return any;
+  }
+  setBodiesEnabled(on) {
+    const next = !!on;
+    if (this.bodiesEnabled === next) return;
+    this.bodiesEnabled = next;
+    this.touch();
+    if (next) this.pump();
+  }
   setSky(rgb) { if (Array.isArray(rgb) && rgb.length === 3) { this.sky = rgb; this.touch(); } }
   setLines(on) { this.lines = !!on; this.touch(); }
   setQuality(k) { this.q = QUALITY[k] || QUALITY.medium; this.ease = 1; this.pace = []; this.touch(); }
@@ -397,6 +461,7 @@ export class TerrainRenderer {
         }
       }
     }
+    for (const g of this.bodyMeshes.values()) g.stale = true;
     this.touch();
     this.pump();
   }
@@ -472,6 +537,7 @@ export class TerrainRenderer {
   setup() {
     const gl = this.gl;
     this.pMain = this.prog('main', VS, FS, ['VP', 'off', 'grow', 'cut', 'S', 'uOrtho', 'mats', 'defs', 'tex', 'fog']);
+    this.pBody = this.prog('body', BVS, FS, ['VP', 'off', 'grow', 'S', 'uOrtho', 'mats', 'defs', 'tex', 'fog', 'uRot', 'uPos', 'uPivot']);
     this.pPost = this.prog('finish', PVS, PFS, ['ct', 'dt', 'px', 'nf', 'edl', 'uOrtho']);
     this.pPick = this.prog('pick', PVS, DFS, ['dt', 'at']);
     this.pBorder = this.prog('border', PVS, BF, ['dt', 'px', 'nf', 'a', 'b', 'F', 'R', 'U', 'c', 'sea', 'thick', 'glow', 'uOrtho']);
@@ -525,7 +591,10 @@ export class TerrainRenderer {
 
   initAssetWorker() {
     const gl = this.gl;
-    const aw = this.assetWorker = new Worker('/workers/asset-worker.js');
+    const aw = this.assetWorker = new Worker(appUrl('workers/asset-worker.js'));
+    aw.onerror = () => {
+      this.errorCounts.worker++;
+    };
     aw.onmessage = e => {
       const m = e.data;
       if (m.ready) {
@@ -559,7 +628,7 @@ export class TerrainRenderer {
       }
       this.touch();
     };
-    aw.postMessage({ init: true, maxLayers: this.layers });
+    aw.postMessage({ init: true, maxLayers: this.layers, baseUrl: BASE_URL });
   }
 
   size() {
@@ -592,17 +661,18 @@ export class TerrainRenderer {
     const gen = this.gen;
     const n = clamp((navigator.hardwareConcurrency || 4) - 2, 1, 6);
     for (let i = 0; i < n; i++) {
-      const w = new Worker('/workers/terrain-worker.js');
+      const w = new Worker(appUrl('workers/terrain-worker.js'));
       w.jobs = new Map();
       w.held = [];
       w.near = i < Math.ceil(n / 2);
       Object.defineProperty(w, 'idle', { get: () => !w.jobs.size });
       const ch = new MessageChannel();
       this.assetWorker.postMessage({ port: ch.port1 }, [ch.port1]);
-      w.postMessage({ port: ch.port2 }, [ch.port2]);
+      w.postMessage({ port: ch.port2, baseUrl: BASE_URL }, [ch.port2]);
       w.onmessage = e => { if (gen === this.gen) this.onWorkerDone(w, e.data); };
       w.onerror = () => {
         if (gen === this.gen) {
+          this.errorCounts.worker++;
           for (const id of [...w.jobs.keys()]) this.onWorkerDone(w, { id, error: 'worker crash' });
         }
       };
@@ -627,6 +697,90 @@ export class TerrainRenderer {
     });
   }
 
+  /** Ships from /api/bodies. Their meshes load when they come into view. */
+  setBodies(list) {
+    this.bodies = list.map(({ content_hash: hash, min, max, pivot, pose }) => {
+      const [x, y, z, w] = pose.quat;
+      // Column-major, as WebGL wants it.
+      const rot = [
+        1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w),
+        2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w),
+        2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y),
+      ];
+      const mid = [0, 1, 2].map(i => (min[i] + max[i]) / 2 - pivot[i]);
+      return {
+        hash,
+        rot,
+        pivot,
+        pos: pose.pos,
+        mid: [0, 1, 2].map(i => pose.pos[i] + rot[i] * mid[0] + rot[i + 3] * mid[1] + rot[i + 6] * mid[2]),
+        radius: Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2 + 1,
+      };
+    });
+    this.touch();
+  }
+
+  loadBody(hash, g) {
+    const w = this.workers.reduce((a, b) => (b.jobs.size < a.jobs.size ? b : a));
+    g.busy = true;
+    g.stale = false;
+    this.sendJob(w, { body: g }, { op: 'body', hash, connected: this.connectedTextures });
+  }
+
+  onBodyDone(g, m) {
+    g.busy = false;
+    if (m.error) {
+      g.failed = true;
+      if (/HTTP \d+|fetch/i.test(m.error)) this.errorCounts.fetch++;
+      else this.errorCounts.worker++;
+      console.warn('[Renderer] Ship not loaded:', m.error);
+      return;
+    }
+    if (this.opt.onTelemetrySample) {
+      this.opt.onTelemetrySample({ op: 'body', loadMs: m.loadMs, decodeMs: m.decodeMs });
+    }
+    const old = g.pieces;
+    g.pieces = m.pieces.map(({ x, z, piece }) => ({ x, z, p: this.uploadPiece(piece, 0, 0) }));
+    g.size = g.pieces.reduce((n, o) => n + o.p.size, 0);
+    for (const o of old) this.dropPiece(o.p);
+    this.touch();
+  }
+
+  /** Ships in view, nearest first. Asks for missing meshes and lets go of old ones. */
+  pickBodies(v, seen, focal, now) {
+    const show = [], want = [];
+    for (const b of this.bodies) {
+      const [x, y, z] = b.mid.map((c, i) => c - v.p[i]), R = b.radius;
+      const d = Math.max(1, Math.hypot(x, y, z) - R);
+      const px = (2 * R * focal) / (v.ortho ? this.cam.dist : d);
+      if (px < BODY_SHOW || !(seen(x - R, y - R, z - R, x + R, y + R, z + R) > 0)) continue;
+      let g = this.bodyMeshes.get(b.hash);
+      if (!g) this.bodyMeshes.set(b.hash, g = { pieces: [], size: 0, used: 0, busy: false, stale: true, failed: false });
+      g.used = now;
+      if (g.stale && !g.busy && !g.failed && px >= BODY_LOAD) want.push([d, b.hash, g]);
+      if (g.pieces.length) show.push({ b, g, d });
+    }
+    want.sort((a, b) => a[0] - b[0]);
+    let busy = 0, size = 0;
+    for (const g of this.bodyMeshes.values()) { busy += g.busy; size += g.size; }
+    for (const [, hash, g] of want) {
+      if (busy >= 4 || !this.workers.length) break;
+      if (g.busy) continue; // an equal ship already asked for it
+      this.loadBody(hash, g);
+      busy++;
+    }
+    if (size > BODY_KEEP) {
+      const old = [...this.bodyMeshes].filter(([, g]) => g.used < now && !g.busy).sort((a, b) => a[1].used - b[1].used);
+      for (const [hash, g] of old) {
+        if (size <= BODY_KEEP) break;
+        size -= g.size;
+        for (const o of g.pieces) this.dropPiece(o.p);
+        this.bodyMeshes.delete(hash);
+      }
+    }
+    return show.sort((a, b) => a.d - b.d);
+  }
+
   close() {
     this.gen++;
     for (const w of this.workers) w.terminate();
@@ -636,10 +790,14 @@ export class TerrainRenderer {
       for (const l in r.far) this.dropPiece(r.far[l]);
       if (r.cells) for (const o of r.cells) o.lv.forEach(p => this.dropPiece(p));
     }
+    for (const g of this.bodyMeshes.values()) for (const o of g.pieces) this.dropPiece(o.p);
+    this.bodyMeshes.clear();
+    this.bodies = [];
     this.regions.clear();
     this.loadedRegions.clear();
     this.want = [];
     this.detail = 0;
+    this.farBytes = 0;
     this.scan = null;
     this.stat = null;
     this.touch();
@@ -746,7 +904,10 @@ export class TerrainRenderer {
   evictRegion(r) {
     if (!r) return;
     if (r.far) {
-      for (const l in r.far) this.dropPiece(r.far[l]);
+      for (const l in r.far) {
+        this.farBytes = Math.max(0, this.farBytes - (r.far[l].size || 0));
+        this.dropPiece(r.far[l]);
+      }
       r.far = null;
     }
     if (r.cells) {
@@ -887,6 +1048,11 @@ export class TerrainRenderer {
       else j.testResolve(m);
       return;
     }
+    if (j.body) {
+      this.onBodyDone(j.body, m);
+      this.pump();
+      return;
+    }
     const { r, o, L, version } = j;
     const s = this.stat;
 
@@ -895,11 +1061,17 @@ export class TerrainRenderer {
     r.pendingRough = false;
 
     if (m.error) {
+      if (/HTTP \d+|fetch/i.test(m.error)) this.errorCounts.fetch++;
+      else this.errorCounts.worker++;
       if (!o) { r.gone = true; if (s) s.failed++; }
       this.touch();
       this.emitStatus();
       this.pump();
       return;
+    }
+
+    if (this.opt.onTelemetrySample) {
+      this.opt.onTelemetrySample({ op: m.op, loadMs: m.loadMs, decodeMs: m.decodeMs });
     }
 
     // Discard superseded results if a newer SSE version arrived while in flight
@@ -925,14 +1097,20 @@ export class TerrainRenderer {
       let lo = 1e9, hi = -1e9;
       const oldFar = r.far;
       const nextFar = {};
+      let addedFar = 0;
       for (const l in m.levels) {
         const p = nextFar[l] = this.uploadPiece(m.levels[l], +l, version);
+        addedFar += p.size || 0;
         if (p.buf) { lo = Math.min(lo, p.lo); hi = Math.max(hi, p.hi); }
       }
       // Atomic swap on far buffers
       r.far = nextFar;
+      this.farBytes += addedFar;
       if (oldFar) {
-        for (const l in oldFar) this.dropPiece(oldFar[l]);
+        for (const l in oldFar) {
+          this.farBytes = Math.max(0, this.farBytes - (oldFar[l].size || 0));
+          this.dropPiece(oldFar[l]);
+        }
       }
       if (!r.counted && s) {
         r.counted = true;
@@ -1020,7 +1198,14 @@ export class TerrainRenderer {
     const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
     const p = map ? [c.x - f[0] * c.dist, c.y - f[1] * c.dist, c.z - f[2] * c.dist] : [c.x, c.y, c.z];
     const t = Math.tan(((map ? this.fov * 0.5 : 35) * Math.PI) / 180);
-    const near = Math.max(0.15, (p[1] - (this.maxHi || 256)) * 0.55);
+    let near = (p[1] - (this.maxHi || 256)) * 0.55;
+    // Ships can fly above everything else.
+    if (this.bodiesEnabled) {
+      for (const b of this.bodies) {
+        near = Math.min(near, (Math.hypot(b.mid[0] - p[0], b.mid[1] - p[1], b.mid[2] - p[2]) - b.radius) * 0.55);
+      }
+    }
+    near = Math.max(0.15, near);
     const far = Math.max(4000, (map ? c.dist * 6 : 0) + 45000);
     const a = 1 / (t * asp), e = 1 / t, z = (far + near) / (near - far), w = (2 * far * near) / (near - far);
     const m = new Float32Array([
@@ -1724,6 +1909,7 @@ export class TerrainRenderer {
 
     this.walk(dt);
     this.stepMotion(t, dt);
+    if (this.overlays.length && this.runOverlays('tick', t)) this.touch();
     if (this.dirty && this.drew) this.paced(t - this.lastDraw);
     this.drew = this.dirty;
     this.lastDraw = t;
@@ -1852,41 +2038,61 @@ export class TerrainRenderer {
     this.want = this.detail < q.mb * 1e6 ? want : [];
     show.sort((a, b) => a.d - b.d);
 
-    const M = this.pMain;
+    const ships = (this.bodiesEnabled && this.bodies.length) ? this.pickBodies(v, seen, focal, now) : [];
     const fog = [...this.sky, this.cam.mode === 'fly' ? 1 / 9000 : 0];
-    gl.useProgram(M.p);
-    gl.uniformMatrix4fv(M.VP, false, m);
+    const M = this.pMain, B = this.pBody;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.tMat);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.tDef);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.tTex);
-    gl.uniform1i(M.mats, 0);
-    gl.uniform1i(M.defs, 1);
-    gl.uniform1i(M.tex, 2);
-    gl.uniform4f(M.fog, ...fog);
-    gl.uniform1f(M.grow, v.ortho ? (0.7 * v.halfH) / this.fh : (0.7 * v.t) / this.fh);
+    for (const P of ships.length ? [B, M] : [M]) {
+      gl.useProgram(P.p);
+      gl.uniformMatrix4fv(P.VP, false, m);
+      gl.uniform1i(P.mats, 0);
+      gl.uniform1i(P.defs, 1);
+      gl.uniform1i(P.tex, 2);
+      gl.uniform4f(P.fog, ...fog);
+      gl.uniform1f(P.grow, v.ortho ? (0.7 * v.halfH) / this.fh : (0.7 * v.t) / this.fh);
+      gl.uniform1f(P.uOrtho, v.ortho ? 1 : 0);
+    }
     gl.uniform1f(M.cut, this.cut ? this.cut + 64 : 0);
-    gl.uniform1f(M.uOrtho, v.ortho ? 1 : 0);
     gl.bindVertexArray(this.vao);
 
     let quads = 0, calls = 0;
+    const quadsOf = (p, a, b) => {
+      if (a === b) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
+      gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, 8, a * 8);
+      gl.bindBuffer(gl.ARRAY_BUFFER, p.tintBuf);
+      gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 4, a * 4);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b - a);
+      quads += b - a;
+      calls++;
+    };
+    const passBodies = clear => {
+      if (!ships.length) return;
+      gl.useProgram(B.p);
+      gl.uniform1f(B.S, 1);
+      for (const { b, g } of clear ? [...ships].reverse() : ships) {
+        gl.uniformMatrix3fv(B.uRot, false, b.rot);
+        gl.uniform3f(B.uPos, b.pos[0] - v.p[0], b.pos[1] - v.p[1], b.pos[2] - v.p[2]);
+        gl.uniform3f(B.uPivot, ...b.pivot);
+        for (const { x, z, p } of g.pieces) {
+          gl.uniform3f(B.off, x, 0, z);
+          if (clear) quadsOf(p, p.first[CLEAR], p.first[CLEAR + 1]);
+          else quadsOf(p, 0, p.first[CLEAR]);
+        }
+      }
+      gl.useProgram(M.p);
+    };
     const pass = ({ p, x, z, w, c }, clear) => {
       const { first, k } = p;
       if (!p.buf || (clear && first[CLEAR * k] === first[8 * k])) return;
       gl.uniform3f(M.off, x, -64 - v.p[1], z);
       gl.uniform1f(M.S, 1 << p.L);
-      const run = (a, b) => {
-        if (a === b) return;
-        gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
-        gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, 8, a * 8);
-        gl.bindBuffer(gl.ARRAY_BUFFER, p.tintBuf);
-        gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 4, a * 4);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, b - a);
-        quads += b - a;
-        calls++;
-      };
+      const run = (a, b) => quadsOf(p, a, b);
       const i0 = c < 0 ? 0 : c, i1 = c < 0 ? k : c + 1;
       if (clear) { run(first[CLEAR * k + i0], first[CLEAR * k + i1]); return; }
       const X = c < 0 ? x : x + (c & 3) * 128;
@@ -1907,18 +2113,25 @@ export class TerrainRenderer {
     };
 
     for (const o of show) pass(o, false);
+    passBodies(false);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
     for (let i = show.length - 1; i >= 0; i--) pass(show[i], true);
+    passBodies(true);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
 
+    if (this.overlays.length) {
+      gl.enable(gl.DEPTH_TEST);
+      this.runOverlays('scene', v, fog);
+      gl.disable(gl.DEPTH_TEST);
+    }
     this.finish(now);
     const levels = [0, 0, 0, 0, 0, 0];
     for (const o of show) levels[o.p.L]++;
-    this.info = { quads, calls, regions, levels, waiting: want.length };
+    this.info = { quads, calls, regions, levels, waiting: want.length, bodies: ships.length };
   }
 
   finish() {
@@ -1967,6 +2180,7 @@ export class TerrainRenderer {
       gl.disable(gl.BLEND);
     }
     gl.activeTexture(gl.TEXTURE0);
+    if (this.overlays.length) this.runOverlays('paint', v);
   }
 
   rim(v) {
@@ -2030,7 +2244,10 @@ export class TerrainRenderer {
       for (const [, r] of farEvict) {
         if (this.loadedRegions.size <= targetCount) break;
         if (r.far) {
-          for (const l in r.far) this.dropPiece(r.far[l]);
+          for (const l in r.far) {
+            this.farBytes = Math.max(0, this.farBytes - (r.far[l].size || 0));
+            this.dropPiece(r.far[l]);
+          }
           r.far = null;
         }
         if (r.cells) {
@@ -2086,6 +2303,14 @@ export class TerrainRenderer {
     return n;
   }
 
+  getVramBytes() {
+    let bodyBytes = 0;
+    for (const g of this.bodyMeshes.values()) bodyBytes += g.size || 0;
+    const texArrayBytes = 1365 * 4 * (this.layers || 0);
+    const fboBytes = (this.fw || 0) * (this.fh || 0) * 8;
+    return Math.max(0, Math.round((this.detail || 0) + (this.farBytes || 0) + bodyBytes + texArrayBytes + fboBytes));
+  }
+
   getStats() {
     return {
       workerCount: this.workers.length,
@@ -2098,6 +2323,11 @@ export class TerrainRenderer {
       drawCalls: this.info.calls,
       levels: this.info.levels,
       waitingCells: this.info.waiting,
+      bodiesTotal: this.bodies.length,
+      bodiesEnabled: this.bodiesEnabled,
+      bodiesRendered: this.info.bodies || 0,
+      vramBytes: this.getVramBytes(),
+      errorCounts: { ...this.errorCounts },
       fps: this.fps,
       lastFrameMs: Number(this.lastFrameMs.toFixed(2)),
       assetStats: { ...this.assetStats },

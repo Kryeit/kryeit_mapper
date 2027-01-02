@@ -53,6 +53,7 @@ Consolidated release plan for `kryeit_mapper`, tracking completed foundations, a
   - Live player positions, heads, and follow-player camera tracking.
   - GriefDefender claim polygons, boundaries, and inspection popups.
   - Dynamic Telepost network, shops / Stock Market overlays, and live world-border sync.
+  - *Done in the `kryeit.live` UI extension:* claims with trust lists, teleposts, players and the world border, read from BlueMap's live marker files. Shops and a feed of our own are still open.
 - [ ] **Multi-dimension support:**
   - **The Nether:** Same `KT1r`/`KT1f`/`KT1b` pipeline with configurable ceiling/roof Y-slice culling.
   - **The End:** Full-dimension packing with End structure/gateway markers and seamless switching in the `Maps` menu.
@@ -68,12 +69,15 @@ Separates immutable, content-addressed voxel geometry (`.kt1d`, ~10–80 KB per 
 - [ ] **Phase 3A — Create Aeronautics / Sable Sublevels (Airships & Floating Vehicles):**
   - Disk-driven extraction from `world/sublevels/` (`*.slvlr` / `*.slvls`) into content-addressed `.kt1d`.
   - 6-DOF rigid-body pose streaming (`pos`, `quat`, `vel`, `angVel`) at `0.5–1 Hz` with persisted last-known poses so parked/unloaded vessels remain visible.
+  - *Early draft done (`src/bodies.rs`):* parked ships are packed by `pack` and drawn where they were last saved, at their real angle. They refresh on the next pack and page reload. Live poses, and parts drawn by block entity renderers (propeller blades, ropes), are still open.
 - [ ] **Phase 3B — Create Trains & Steam 'n' Rails:**
   - Carriage voxel + Copycat disguise extraction from `world/data/create_tracks.dat`.
   - Track-constrained dual-bogey motion (`bogeyA`, `bogeyB`, `speed`), Steam 'n' Rails extended bogey spans, track network overlays, and live train signal states via a UI plugin.
+  - *Done in the `kryeit.live` UI extension:* track network, stations, signals and moving trains drawn as boxes. Carriage voxels are still open (`GET /api/models` already serves what the server mod posts).
 - [ ] **Phase 3C — World-Space Create Contraptions (Windmills, Bearings, Elevators, Gantries):**
-  - Entity NBT extraction from `world/entities/*.mca` (`controlled_contraption`, `stationary_contraption`, `gantry_contraption`) with minimum block-count filtering (e.g. `>= 16` blocks) to exclude tiny doors/farms.
+  - Entity NBT extraction from `world/entities/*.mca` (`stationary_contraption`, `gantry_contraption`) with minimum block-count filtering (e.g. `>= 16` blocks) to exclude tiny doors/farms.
   - 1-DOF parametric motion (`angle = angle0 + omega * dt` for continuous bearings/windmills with zero ongoing pose traffic; scalar offset + travel bounds for gantries/pistons).
+  - *Early draft done (`src/contraptions.rs`):* assembled contraptions are baked into the region tiles as ordinary blocks, standing still at angle 0. No viewer change needed. Once they move as `KT1d` bodies, this bake has to be switched off for them.
 
 ---
 

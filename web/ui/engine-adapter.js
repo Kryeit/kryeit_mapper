@@ -5,17 +5,22 @@
      - SpectrumEngineAdapter: concrete bridge to webgl-renderer.js / main.js
      - MockEngineAdapter: standalone mock engine for testing & development */
 
+import { appUrl } from '../base-url.js';
+
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
 export class MapEngineAdapter {
   constructor() {
     this._listeners = new Map();
+    this._config = null;
+    this._capabilities = {};
     this._settings = {
       renderQuality: 'medium',
       nearLodRadius: 256,
       farLodRadius: 2048,
       connectedBlocks: true,
       edlOutlines: true,
+      trainsAndAeronautics: true,
       sunlight: 1.0,
       ambientLight: 0.35,
       fov: 50,
@@ -26,6 +31,20 @@ export class MapEngineAdapter {
       mouseSensitivity: 1.0,
       invertMouseY: false,
     };
+  }
+
+  getConfig() {
+    return this._config;
+  }
+
+  getCapabilities() {
+    return this._capabilities;
+  }
+
+  setConfig(cfg) {
+    this._config = cfg || {};
+    this._capabilities = (cfg && cfg.capabilities) ? { ...cfg.capabilities } : {};
+    this.emit('config', this._config);
   }
 
   /* ── Events ── */
@@ -167,6 +186,7 @@ export class SpectrumEngineAdapter extends MapEngineAdapter {
     this.renderer = renderer;
     this.app = app;
     this.canvas = canvas || renderer?.cv || null;
+    this._capabilities = null;
     this._maps = maps || [{ id: 'world', name: 'Overworld', skyColor: '#7dabff' }];
     this._activeMap = this._maps[0].id;
     this._mode = renderer?.cam?.mode === 'fly' ? 'free' : 'perspective';
@@ -445,7 +465,7 @@ export class SpectrumEngineAdapter extends MapEngineAdapter {
     const target = Number.isFinite(rx) && Number.isFinite(rz)
       ? { rx, rz }
       : (this._regions[0] || { rx: -1, rz: 0 });
-    const res = await fetch(`/api/repack?rx=${target.rx}&rz=${target.rz}`, { method: 'POST' });
+    const res = await fetch(appUrl(`api/repack?rx=${target.rx}&rz=${target.rz}`), { method: 'POST' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   }
@@ -460,6 +480,9 @@ export class SpectrumEngineAdapter extends MapEngineAdapter {
         break;
       case 'edlOutlines':
         r.setLines?.(!!value);
+        break;
+      case 'trainsAndAeronautics':
+        r.setBodiesEnabled?.(!!value);
         break;
       case 'showBorder':
         r.setBorder?.(this.app?.borderBounds || r.borderBounds, !!value);

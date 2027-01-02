@@ -91,6 +91,10 @@ export const ICONS = {
   train: `<svg viewBox="0 0 30 30" aria-hidden="true">
     <path d="M8,6h14c2.2,0,4,1.8,4,4v10c0,1.7-1.1,3.2-2.7,3.8L25,26h-3l-1.5-2h-11L8,26H5l1.7-2.2C5.1,23.2,4,21.7,4,20V10C4,7.8,5.8,6,8,6z M8,10v5h14v-5H8z M9.5,18.5c-1.1,0-2,0.9-2,2s0.9,2,2,2s2-0.9,2-2S10.6,18.5,9.5,18.5z M20.5,18.5c-1.1,0-2,0.9-2,2s0.9,2,2,2s2-0.9,2-2S21.6,18.5,20.5,18.5z"/>
   </svg>`,
+
+  play: `<svg viewBox="0 0 30 30" aria-hidden="true">
+    <path d="M9.5,6.8c0-0.9,1-1.5,1.8-1l13.2,8.2c0.7,0.4,0.7,1.5,0,1.9l-13.2,8.2c-0.8,0.5-1.8-0.1-1.8-1V6.8z"/>
+  </svg>`,
 };
 
 /** Resolve an icon key from ICONS or pass through raw SVG / text safely. */

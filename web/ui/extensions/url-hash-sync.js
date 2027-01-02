@@ -78,9 +78,13 @@ export const UrlHashSyncExtension = {
     };
 
     const scheduleWrite = () => {
-      if (applyingHash) return;
+      if (applyingHash || ctx.services.isTourSuppressingHash?.()) {
+        clearTimeout(writeTimer);
+        return;
+      }
       clearTimeout(writeTimer);
       writeTimer = setTimeout(() => {
+        if (applyingHash || ctx.services.isTourSuppressingHash?.()) return;
         const cam = ctx.engine.getCamera();
         const hash = formatBlueMapHash({
           mapId: ctx.engine.getActiveMap(),

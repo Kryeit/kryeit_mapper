@@ -40,12 +40,16 @@ function makeSimpleButton({ label, icon = null, hasSubmenu = false, active = fal
   return btn;
 }
 
-function makeSwitchRow({ label, checked, onChange }) {
+function makeSwitchRow({ label, checked, disabled = false, onChange }) {
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = 'switch-button';
+  btn.className = `switch-button ${disabled ? 'disabled' : ''}`.trim();
   btn.setAttribute('role', 'switch');
   btn.setAttribute('aria-checked', String(!!checked));
+  if (disabled) {
+    btn.disabled = true;
+    btn.setAttribute('aria-disabled', 'true');
+  }
 
   const lbl = document.createElement('span');
   lbl.className = 'label';
@@ -56,6 +60,7 @@ function makeSwitchRow({ label, checked, onChange }) {
 
   btn.append(lbl, sw);
   btn.addEventListener('click', () => {
+    if (btn.disabled) return;
     const next = !sw.classList.contains('on');
     sw.classList.toggle('on', next);
     btn.setAttribute('aria-checked', String(next));
@@ -639,10 +644,15 @@ export class SideMenu {
 
       for (const item of sec.items) {
         const val = this.host.getSetting(sec.id, item.id);
+        const isDisabled = typeof item.isDisabled === 'function' ? !!item.isDisabled(this.host) : !!item.disabled;
+        const effectiveChecked = typeof item.getDisplayValue === 'function'
+          ? !!item.getDisplayValue(val, this.host)
+          : !!val;
         if (item.type === 'toggle') {
           const row = makeSwitchRow({
             label: item.label,
-            checked: !!val,
+            checked: effectiveChecked,
+            disabled: isDisabled,
             onChange: next => this.host.setSetting(sec.id, item.id, next),
           });
           row.dataset.settingKey = item.fullKey;
@@ -709,6 +719,14 @@ export class SideMenu {
           });
           btn.dataset.settingKey = item.fullKey;
           group.appendChild(btn);
+        }
+        const noticeText = typeof item.notice === 'function' ? item.notice(this.host) : item.notice;
+        if (noticeText) {
+          const note = document.createElement('div');
+          note.className = 'setting-notice';
+          note.dataset.settingNotice = item.fullKey;
+          note.textContent = noticeText;
+          group.appendChild(note);
         }
       }
 

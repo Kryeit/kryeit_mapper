@@ -1,0 +1,46 @@
+# Git & CI metadata
+.git/
+.github/
+.agents/
+
+# Build & output artifacts
+target/
+packed_out/
+packed_preview/
+packed_*/
+*.kt1r
+*.kt1f
+*.kt1b
+*.kt1d
+
+# World data, mods, JARs, docs & tests (not needed for binary or runtime image)
+world/
+mods/
+data/
+docs/
+tests/
+scripts/
+deploy/
+*.mca
+*.jar
+*.zip
+*.log
+*.md
+
+# Secrets & local config
+config.toml
+.env
+.env.*
+*secret*
+*password*
+*.key
+*.pem
+
+# Editor / OS junk
+__pycache__/
+.pytest_cache/
+node_modules/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

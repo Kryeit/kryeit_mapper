@@ -2,8 +2,11 @@
    Connects the zero-Three.js Spectrum WebGL2 worker renderer (`webgl-renderer.js`)
    to the extensible BlueMap-based UI shell (`ui/index.js`). */
 
-import { TerrainRenderer } from '/webgl-renderer.js';
-import { SpectrumEngineAdapter, createKryeitMapUI } from '/ui/index.js';
+import { appUrl } from './base-url.js';
+import { TerrainRenderer } from './webgl-renderer.js';
+import { SpectrumEngineAdapter, createKryeitMapUI } from './ui/index.js';
+import { ClientAnalytics, createPrivacyExtension } from './analytics.js';
+import { PreviewTourExtension, shouldAutoStartTour } from './preview-tour.js';
 
 function parseSkyColor(sky) {
   if (Array.isArray(sky) && sky.length === 3) {
@@ -18,6 +21,9 @@ function parseSkyColor(sky) {
 
 class App {
   constructor() {
+    this.initialUrlHash = window.location.hash;
+    this.pendingAutoStart = shouldAutoStartTour(this.initialUrlHash);
+
     this.canvas = document.getElementById('cv');
     this.regions = [];
     this.markerSetsCount = 0;
@@ -35,7 +41,10 @@ class App {
       onMove: () => this.onCameraMove(),
       onFrame: () => this.onFrameTick(),
       onAssetReady: () => this.syncDebug(),
+      onTelemetrySample: sample => this.analytics?.recordTileSample(sample),
     });
+
+    this.analytics = new ClientAnalytics({ renderer: this.renderer });
 
     this.adapter = new SpectrumEngineAdapter({
       renderer: this.renderer,
@@ -47,34 +56,70 @@ class App {
       engine: this.adapter,
       theme: 'dark',
       builtinExtensions: true,
+      extensions: [PreviewTourExtension, createPrivacyExtension(this.analytics)],
     });
+
+    const tour = this.ui?.host?.services?.previewTour;
+    if (tour && this.pendingAutoStart) {
+      tour.setPendingAutoStart(true);
+    }
 
     this.init();
   }
 
   async init() {
+    const fetchJson = async (url, fallback) => {
+      try {
+        const r = await fetch(url, { cache: 'no-store' });
+        if (!r.ok) {
+          this.analytics?.recordFetchError();
+          return fallback;
+        }
+        return await r.json();
+      } catch (_e) {
+        this.analytics?.recordFetchError();
+        return fallback;
+      }
+    };
+
     try {
-      const [cfg, regions, markers] = await Promise.all([
-        fetch('/api/config', { cache: 'no-store' }).then(r => (r.ok ? r.json() : {})),
-        fetch('/api/regions', { cache: 'no-store' }).then(r => (r.ok ? r.json() : [])),
-        fetch('/api/markers', { cache: 'no-store' }).then(r => (r.ok ? r.json() : {})),
+      const [cfg, regions, markers, bodies] = await Promise.all([
+        fetchJson(appUrl('api/config'), {}),
+        fetchJson(appUrl('api/regions'), []),
+        fetchJson(appUrl('api/markers'), {}),
+        fetch(appUrl('api/bodies'), { cache: 'no-store' })
+          .then(r => (r.ok ? r.json() : {}))
+          .catch(() => ({})),
       ]);
 
       this.config = cfg;
+      this.adapter.setConfig(cfg);
       this.regions = Array.isArray(regions) ? regions : [];
       const sky = parseSkyColor(cfg.skyColor);
       this.renderer.setSky(sky);
       this.renderer.setRegions(this.regions, { sky, cut: 0 });
+      this.renderer.setBodies(bodies.bodies || []);
       this.adapter.setRegions(this.regions);
 
-      // Only apply default camera if URL hash didn't already position the camera
-      if (!location.hash || !location.hash.startsWith('#world:')) {
-        this.frameInitialCamera();
+      const tour = this.ui?.host?.services?.previewTour;
+      if (tour && this.pendingAutoStart && tour.pendingAutoStart) {
+        const started = await tour.start(0);
+        if (!started && (!this.initialUrlHash || !this.initialUrlHash.startsWith('#world:')) && !tour.userInterrupted) {
+          this.frameInitialCamera();
+        }
+      } else if (!this.initialUrlHash || !this.initialUrlHash.startsWith('#world:')) {
+        // Only apply default camera if URL hash didn't already position the camera
+        if (!tour?.userInterrupted) {
+          this.frameInitialCamera();
+        }
       }
       this.applyMarkers(markers);
       this.connectSse();
       this.syncDebug();
     } catch (err) {
+      this.ui?.host?.services?.previewTour?.setPendingAutoStart(false);
+      this.analytics?.recordFetchError();
+      this.adapter.setConfig({});
       console.error('[App] Init failed:', err);
       this.ui?.host?.notify?.(`Init failed: ${err.message}`, 'err');
     }
@@ -127,15 +172,18 @@ class App {
 
     this.markerSetsCount = setsCount;
     this.markerCount = totalMarkers;
-    this.borderBounds = borderBounds;
-    this.renderer.setBorder(borderBounds, this.showBorder);
+    // without one in the markers, the border that came with /api/claims stays
+    if (borderBounds) {
+      this.borderBounds = borderBounds;
+      this.renderer.setBorder(borderBounds, this.showBorder);
+    }
     this.adapter.setRawMarkers(raw);
     this.syncDebug();
   }
 
   connectSse() {
     if (this.es) this.es.close();
-    const es = (this.es = new EventSource('/api/events'));
+    const es = (this.es = new EventSource(appUrl('api/events')));
     es.onopen = () => {
       this.sseConnected = true;
       this.syncDebug();
@@ -168,7 +216,7 @@ class App {
     });
     es.addEventListener('markers_updated', async () => {
       try {
-        const markers = await fetch('/api/markers', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null));
+        const markers = await fetch(appUrl('api/markers'), { cache: 'no-store' }).then(r => (r.ok ? r.json() : null));
         if (markers) this.applyMarkers(markers);
       } catch (_e) {}
     });
@@ -186,7 +234,7 @@ class App {
     const target = Number.isFinite(rx) && Number.isFinite(rz)
       ? { rx, rz }
       : (this.regions[0] || { rx: -1, rz: 0 });
-    const res = await fetch(`/api/repack?rx=${target.rx}&rz=${target.rz}`, { method: 'POST' });
+    const res = await fetch(appUrl(`api/repack?rx=${target.rx}&rz=${target.rz}`), { method: 'POST' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   }
@@ -238,6 +286,12 @@ class App {
       sseConnected: this.sseConnected,
       sseUpdateCount: this.sseUpdateCount,
       lastSseEvent: this.lastSseEvent,
+      vramBytes: s.vramBytes,
+      bodiesTotal: s.bodiesTotal,
+      bodiesEnabled: s.bodiesEnabled,
+      capabilities: this.config?.capabilities || null,
+      tour: this.ui?.host?.services?.previewTour?.getStatus?.() || null,
+      analytics: this.analytics?.getStatus?.() || null,
       camera: s.camera,
     };
   }

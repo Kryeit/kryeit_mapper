@@ -2,7 +2,19 @@
    Uses BlueMap's `assets/poi.svg` icon, hover labels, overlap culling, and
    supports extensible popup renderers & action buttons from marker providers. */
 
+import { appUrl } from '../../base-url.js';
+
 const POI_ICON_URL = new URL('../assets/poi.svg', import.meta.url).href;
+
+function resolveIconUrl(rawIcon) {
+  if (!rawIcon || rawIcon === 'assets/poi.svg' || rawIcon === '/assets/poi.svg') {
+    return POI_ICON_URL;
+  }
+  if (/^(https?:|data:|blob:)/i.test(rawIcon)) {
+    return rawIcon;
+  }
+  return appUrl(rawIcon);
+}
 
 function stripHtml(s) {
   return String(s || '')
@@ -136,10 +148,7 @@ export class MarkerOverlay {
 
         const img = document.createElement('img');
         img.className = 'bm-marker-poi-icon';
-        const rawIcon = item.marker.icon;
-        img.src = (!rawIcon || rawIcon === 'assets/poi.svg' || rawIcon === '/assets/poi.svg')
-          ? POI_ICON_URL
-          : rawIcon;
+        img.src = resolveIconUrl(item.marker.icon);
         img.alt = item.marker.label || 'Marker';
 
         const lbl = document.createElement('div');
@@ -171,6 +180,7 @@ export class MarkerOverlay {
   selectMarker(marker, set = null) {
     this.selectedMarker = marker || null;
     this.selectedSet = set || null;
+    this.host.emit('marker:selected', { marker: this.selectedMarker, set: this.selectedSet });
     if (!marker) {
       this.card.classList.add('hidden');
       this.scheduleRender();

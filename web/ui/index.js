@@ -15,6 +15,7 @@ import { ContextMenu } from './components/context-menu.js';
 import { SpectrumPipelineExtension } from './extensions/spectrum-pipeline.js';
 import { UrlHashSyncExtension, parseBlueMapHash, formatBlueMapHash } from './extensions/url-hash-sync.js';
 import { KryeitQuickActionsExtension } from './extensions/kryeit-quick-actions.js';
+import { SpectrumLiveExtension } from './extensions/live/index.js';
 
 export {
   I18n,
@@ -27,6 +28,7 @@ export {
   SpectrumPipelineExtension,
   UrlHashSyncExtension,
   KryeitQuickActionsExtension,
+  SpectrumLiveExtension,
   parseBlueMapHash,
   formatBlueMapHash,
 };
@@ -140,6 +142,18 @@ export function createKryeitMapUI({
     engineKey: 'showMarkers',
   });
 
+  host.registerSetting('experimental', {
+    id: 'trainsAndAeronautics',
+    sectionTitle: 'Experimental',
+    sectionOrder: 25,
+    order: 10,
+    label: 'Trains & Aeronautics (Beta)',
+    type: 'toggle',
+    defaultValue: true,
+    persist: true,
+    engineKey: 'trainsAndAeronautics',
+  });
+
   host.registerSetting('lighting', {
     id: 'sunlight',
     sectionTitle: i18n.t('lighting.title'),
@@ -251,6 +265,7 @@ export function createKryeitMapUI({
     host.use(UrlHashSyncExtension);
     host.use(SpectrumPipelineExtension);
     host.use(KryeitQuickActionsExtension);
+    host.use(SpectrumLiveExtension);
   }
 
   for (const plugin of extensions) {

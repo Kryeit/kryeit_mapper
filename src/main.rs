@@ -10,12 +10,14 @@ use rayon::prelude::*;
 
 use kryeit_mapper::assets::AssetStore;
 use kryeit_mapper::biome::BiomeRegistry;
+use kryeit_mapper::bodies::pack_bodies;
 use kryeit_mapper::cull::CaveCullConfig;
+use kryeit_mapper::live::LiveConfig;
 use kryeit_mapper::markers::WorldConf;
 use kryeit_mapper::packer::{pack_region_file, PackMetrics};
 use kryeit_mapper::server::{
-    load_region_catalog, now_millis, parse_region_key, save_packed_region, save_regions_index,
-    serve_blocking, RegionSummary, ServerConfig, ServerState,
+    load_region_catalog, normalize_base_path, now_millis, parse_region_key, save_packed_region,
+    save_regions_index, serve_blocking, RegionSummary, ServerConfig, ServerState,
 };
 
 #[derive(Debug, Parser)]
@@ -103,6 +105,14 @@ struct ServeArgs {
     /// Bounded LRU cache budget in MB for lazy disk-backed tile serving
     #[arg(long, default_value_t = 256)]
     cache_mb: usize,
+
+    /// Optional URL base-path prefix (e.g. "/preview") for subpath hosting
+    #[arg(long)]
+    base_path: Option<String>,
+
+    /// Disable mutating repack endpoints (POST /api/repack returns 403 Forbidden)
+    #[arg(long)]
+    read_only: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -119,6 +129,14 @@ struct PackAndServeArgs {
     /// Bounded LRU cache budget in MB for lazy disk-backed tile serving
     #[arg(long, default_value_t = 256)]
     cache_mb: usize,
+
+    /// Optional URL base-path prefix (e.g. "/preview") for subpath hosting
+    #[arg(long)]
+    base_path: Option<String>,
+
+    /// Disable mutating repack endpoints (POST /api/repack returns 403 Forbidden)
+    #[arg(long)]
+    read_only: bool,
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {
@@ -147,6 +165,26 @@ fn resolve_world_conf(args: &CommonDataArgs) -> Option<PathBuf> {
     args.world_conf
         .clone()
         .or_else(|| env_path("KRYEIT_MAPPER_WORLD_CONF"))
+}
+
+fn resolve_base_path(cli_val: Option<&str>) -> Option<String> {
+    let env_val = std::env::var("KRYEIT_MAPPER_BASE_PATH").ok();
+    normalize_base_path(cli_val.or(env_val.as_deref()))
+}
+
+fn resolve_read_only(cli_val: bool) -> bool {
+    if cli_val {
+        return true;
+    }
+    std::env::var("KRYEIT_MAPPER_READ_ONLY")
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
 }
 
 fn load_world_conf(path: Option<&Path>) -> WorldConf {
@@ -215,7 +253,16 @@ fn try_load_existing_up_to_date(
     rz: i32,
     mca_path: &Path,
 ) -> Option<RegionSummary> {
-    let mca_mtime = fs::metadata(mca_path).ok()?.modified().ok()?;
+    let mut mca_mtime = fs::metadata(mca_path).ok()?.modified().ok()?;
+    // Assembled contraptions are in the entity file of the same name. One that only reaches in
+    // from a neighbouring region is picked up the next time this region changes.
+    let entities = mca_path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|dim| fs::metadata(dim.join("entities").join(mca_path.file_name()?)).ok());
+    if let Some(t) = entities.and_then(|m| m.modified().ok()) {
+        mca_mtime = mca_mtime.max(t);
+    }
     let prefix = format!("{rx}.{rz}");
     let p_r = out_dir.join(format!("{prefix}.kt1r"));
     let p_f = out_dir.join(format!("{prefix}.kt1f"));
@@ -479,6 +526,12 @@ fn run_pack(
         )
     })?;
 
+    let bodies = pack_bodies(&world_dir, &args.out)
+        .with_context(|| format!("failed writing ships to {}", args.out.display()))?;
+    if !bodies.is_empty() {
+        println!("Packed {} ship(s).", bodies.len());
+    }
+
     let elapsed_s = total_t0.elapsed().as_secs_f64();
     let out_mb = total_out_bytes.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
     println!(
@@ -571,19 +624,25 @@ fn start_server(
     bind: String,
     web_dir: PathBuf,
     cache_mb: usize,
+    base_path: Option<String>,
+    read_only: bool,
     world_conf: WorldConf,
     biomes: Arc<BiomeRegistry>,
     assets: Arc<AssetStore>,
     catalog: Vec<RegionSummary>,
 ) -> Result<()> {
     let cull_cfg = build_cull_cfg(args, &world_conf);
+    let base_path = resolve_base_path(base_path.as_deref());
+    let read_only = resolve_read_only(read_only);
     println!(
-        "Loaded world config '{}' ({} marker sets, {} markers); serving {} region(s) lazily (LRU cache={} MB) at http://{}",
+        "Loaded world config '{}' ({} marker sets, {} markers); serving {} region(s) lazily (LRU cache={} MB, base_path={}, read_only={}) at http://{}",
         world_conf.name,
         world_conf.marker_set_count,
         world_conf.marker_count,
         catalog.len(),
         cache_mb,
+        base_path.as_deref().unwrap_or("/"),
+        read_only,
         bind
     );
 
@@ -598,6 +657,12 @@ fn start_server(
         } else {
             args.regions.clone()
         },
+        live: LiveConfig {
+            key: std::env::var("KRYEIT_MAPPER_LIVE_KEY").ok(),
+            bluemap: std::env::var("KRYEIT_MAPPER_BLUEMAP_LIVE").ok(),
+        },
+        base_path,
+        read_only,
     };
     let state = ServerState::new_lazy(
         cfg,
@@ -635,6 +700,8 @@ fn main() -> Result<()> {
                 serve_args.bind,
                 serve_args.web_dir,
                 serve_args.cache_mb,
+                serve_args.base_path,
+                serve_args.read_only,
                 world_conf,
                 biomes,
                 assets,
@@ -651,6 +718,8 @@ fn main() -> Result<()> {
                 pas_args.bind,
                 pas_args.web_dir,
                 pas_args.cache_mb,
+                pas_args.base_path,
+                pas_args.read_only,
                 world_conf,
                 biomes,
                 assets,
