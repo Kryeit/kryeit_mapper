@@ -400,6 +400,16 @@ def launch_chrome(user_data_dir: str):
             f"Did not observe DevTools URL from Chrome: {''.join(chrome_lines)}"
         )
 
+    def _drain_stdout():
+        try:
+            for _ in proc.stdout:
+                pass
+        except Exception:
+            pass
+
+    import threading
+    threading.Thread(target=_drain_stdout, daemon=True).start()
+
     parsed = urllib.parse.urlparse(ws_browser_url)
     cdp_http_base = f"http://{parsed.hostname}:{parsed.port}"
     with urllib.request.urlopen(f"{cdp_http_base}/json/list", timeout=5.0) as resp:
@@ -417,7 +427,7 @@ def launch_chrome(user_data_dir: str):
     return proc, page_ws
 
 
-def start_server(out_dir: str, port: int) -> subprocess.Popen:
+def start_server(out_dir: str, port: int, base_path: str | None = None, read_only: bool = False) -> subprocess.Popen:
     release_bin = os.path.join(WORKSPACE_DIR, "target", "release", "kryeit_mapper")
     if os.path.isfile(release_bin) and os.access(release_bin, os.X_OK):
         cmd = [release_bin]
@@ -433,6 +443,39 @@ def start_server(out_dir: str, port: int) -> subprocess.Popen:
         "--regions",
         "r.-1.0,r.0.0",
     ])
+    if base_path:
+        cmd.extend(["--base-path", base_path])
+    if read_only:
+        cmd.append("--read-only")
+    return subprocess.Popen(
+        cmd,
+        cwd=WORKSPACE_DIR,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+
+
+def start_serve_only(out_dir: str, port: int, base_path: str | None = None, read_only: bool = False) -> subprocess.Popen:
+    release_bin = os.path.join(WORKSPACE_DIR, "target", "release", "kryeit_mapper")
+    if os.path.isfile(release_bin) and os.access(release_bin, os.X_OK):
+        cmd = [release_bin]
+    else:
+        cmd = ["cargo", "run", "--offline", "--release", "--"]
+
+    cmd.extend([
+        "serve",
+        "--out",
+        out_dir,
+        "--bind",
+        f"127.0.0.1:{port}",
+        "--regions",
+        "r.-1.0,r.0.0",
+    ])
+    if base_path:
+        cmd.extend(["--base-path", base_path])
+    if read_only:
+        cmd.append("--read-only")
     return subprocess.Popen(
         cmd,
         cwd=WORKSPACE_DIR,
@@ -473,6 +516,7 @@ def drain_cdp_events(cdp: CdpWebSocket, state: dict):
             url = req.get("url", "")
             state["total_requests"] += 1
             state["request_ids"][params.get("requestId")] = url
+            state.setdefault("requested_urls", []).append(url)
             if url and not is_allowed_url(url):
                 state["external_urls"].append(url)
         elif method == "Network.responseReceived":
@@ -490,6 +534,294 @@ def drain_cdp_events(cdp: CdpWebSocket, state: dict):
                     state["network_failures"].append(
                         {"url": url, "errorText": params.get("errorText", "")}
                     )
+
+
+def verify_preview_subpath(out_dir: str, preview_port: int, cdp: CdpWebSocket, timeout: int) -> dict:
+    """Verify /preview subpath hosting, read-only capability gating, fly-in tour,
+    experimental toggle, and privacy-respecting telemetry beacon -> /metrics."""
+    preview_srv = None
+    failures = []
+    try:
+        preview_srv = start_serve_only(out_dir, preview_port, base_path="/preview", read_only=True)
+        origin = f"http://127.0.0.1:{preview_port}"
+        wait_for_http(f"{origin}/preview/api/regions", timeout=min(30.0, float(timeout)))
+
+        # 1. Verify query-preserving 301 on /preview -> /preview/
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        opener = urllib.request.build_opener(NoRedirect())
+        for src, expected_loc in [("/preview", "/preview/"), ("/preview?preview=1", "/preview/?preview=1")]:
+            try:
+                opener.open(f"{origin}{src}", timeout=5.0)
+                failures.append(f"Expected 301 redirect for {src}, got 200")
+            except urllib.error.HTTPError as err:
+                if err.code != 301:
+                    failures.append(f"Expected 301 for {src}, got {err.code}")
+                elif err.headers.get("Location") != expected_loc:
+                    failures.append(f"Expected Location {expected_loc!r} for {src}, got {err.headers.get('Location')!r}")
+
+        cdp.pump_events(0.05)
+        cdp.events.clear()
+
+        net_state = {
+            "js_exceptions": [],
+            "console_errors": [],
+            "log_errors": [],
+            "external_urls": [],
+            "http_errors": [],
+            "network_failures": [],
+            "total_requests": 0,
+            "request_ids": {},
+            "requested_urls": [],
+            "shutting_down": False,
+        }
+
+        cdp.call("Page.navigate", {"url": f"{origin}/preview/"})
+
+        deadline = time.monotonic() + timeout
+        dbg = None
+        while time.monotonic() < deadline:
+            cdp.pump_events(0.15)
+            drain_cdp_events(cdp, net_state)
+            dbg = cdp_eval(cdp, "window.__SPECTRUM_DEBUG__ || null")
+            if isinstance(dbg, dict) and dbg.get("assetWorkerReady") and dbg.get("sseConnected") and (dbg.get("tour") or {}).get("state") == "playing":
+                break
+            time.sleep(0.2)
+
+        if not isinstance(dbg, dict):
+            failures.append("Preview /preview/ did not populate __SPECTRUM_DEBUG__")
+            return {"passed": False, "failures": failures}
+
+        # Check all local HTTP requests stayed under /preview/
+        stray_root_reqs = []
+        for u in net_state["requested_urls"]:
+            p = urllib.parse.urlparse(u)
+            if p.scheme in ("http", "https") and p.path and not p.path.startswith("/preview/"):
+                stray_root_reqs.append(u)
+        if stray_root_reqs:
+            failures.append(f"Root-absolute requests escaped /preview/: {stray_root_reqs}")
+
+        # Verify read_only capability hides #btnRepack
+        repack_hidden = cdp_eval(cdp, """(() => {
+          window.KryeitMapUI.emit('ui:openMenu', { pageId: 'spectrum-pipeline' });
+          const b = document.getElementById('btnRepack');
+          const hidden = !b || b.hidden || b.disabled || getComputedStyle(b).display === 'none';
+          window.KryeitMapUI.emit('ui:closeMenu', {});
+          return { caps: window.__SPECTRUM_APP__.config?.capabilities, hidden };
+        })()""")
+        if not (repack_hidden and repack_hidden.get("caps", {}).get("repack") is False and repack_hidden.get("hidden") is True):
+            failures.append(f"Read-only #btnRepack gating failed: {repack_hidden}")
+
+        # Verify tour auto-start, interpolation, and URL hash suppression
+        t0_cam = cdp_eval(cdp, "window.__SPECTRUM_APP__.adapter.getCamera()")
+        time.sleep(0.35)
+        t1_cam = cdp_eval(cdp, "window.__SPECTRUM_APP__.adapter.getCamera()")
+        tour_status = cdp_eval(cdp, "window.__PREVIEW_TOUR__?.getStatus()")
+        hash_during_play = cdp_eval(cdp, "window.location.hash")
+
+        if not tour_status or tour_status.get("state") != "playing" or not tour_status.get("hudVisible"):
+            failures.append(f"Preview tour did not auto-start: {tour_status}")
+        if tour_status and tour_status.get("shotCount") != 6:
+            failures.append(f"Expected 6 tour shots, got {tour_status.get('shotCount')}")
+        if hash_during_play != "":
+            failures.append(f"URL hash was not suppressed during tour playback: {hash_during_play!r}")
+        if math.hypot(t1_cam["x"] - t0_cam["x"], t1_cam["z"] - t0_cam["z"]) < 1.0 and abs(t1_cam["distance"] - t0_cam["distance"]) < 1.0:
+            failures.append(f"Camera did not animate during tour playback: {t0_cam} -> {t1_cam}")
+
+        # Test Pause keeps hash suppressed, Next advances to Saltsville South Windmill
+        saltsville_check = cdp_eval(cdp, """(async () => {
+          document.querySelector('[data-tour-action="toggle"]').click();
+          const paused = window.__PREVIEW_TOUR__.getStatus();
+          for (let i = 0; i < 5; i++) {
+            document.querySelector('[data-tour-action="next"]').click();
+          }
+          await new Promise(r => setTimeout(r, 220));
+          const finalShot = window.__PREVIEW_TOUR__.getStatus();
+          const cam = window.__SPECTRUM_APP__.adapter.getCamera();
+          const title = document.querySelector('[data-tour-role="title"]')?.textContent || '';
+          return { paused, finalShot, cam, title, hash: window.location.hash };
+        })()""")
+        if saltsville_check["paused"]["state"] != "paused" or not saltsville_check["paused"]["suppressingHash"]:
+            failures.append(f"Pause state/suppression unexpected: {saltsville_check['paused']}")
+        if saltsville_check["finalShot"]["shotId"] != "saltsville_windmill":
+            failures.append(f"Expected saltsville_windmill as 6th shot, got {saltsville_check['finalShot']}")
+        scam = saltsville_check["cam"]
+        if abs(scam["x"] - 14994) > 2 or abs(scam["y"] - 202) > 2 or abs(scam["z"] - 10153) > 2:
+            failures.append(f"Saltsville windmill target mismatch: {scam}")
+        if saltsville_check["hash"] != "":
+            failures.append(f"URL hash leaked while stepping paused tour: {saltsville_check['hash']!r}")
+
+        # Test Experimental toggle ON -> OFF -> ON
+        exp_check = cdp_eval(cdp, """(() => {
+          const btn = document.querySelector('[data-tour-action="experimental"]');
+          const init = window.__SPECTRUM_APP__.renderer.bodiesEnabled;
+          btn.click();
+          const afterOff = window.__SPECTRUM_APP__.renderer.bodiesEnabled;
+          const settingOff = window.KryeitMapUI.getSetting('experimental', 'trainsAndAeronautics');
+          btn.click();
+          const afterOn = window.__SPECTRUM_APP__.renderer.bodiesEnabled;
+          const settingOn = window.KryeitMapUI.getSetting('experimental', 'trainsAndAeronautics');
+          return { init, afterOff, settingOff, afterOn, settingOn };
+        })()""")
+        if not (exp_check["init"] is True and exp_check["afterOff"] is False and exp_check["settingOff"] is False and exp_check["afterOn"] is True and exp_check["settingOn"] is True):
+            failures.append(f"Experimental toggle failed: {exp_check}")
+
+        # Test manual wheel navigation yields tour & resumes URL hash sync, plus Replay & Exit
+        nav_check = cdp_eval(cdp, """(async () => {
+          await window.__PREVIEW_TOUR__.replay();
+          await new Promise(r => setTimeout(r, 80));
+          const whileReplay = window.__PREVIEW_TOUR__.getStatus();
+          document.getElementById('cv').dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true, cancelable: true }));
+          const t0 = performance.now();
+          while (!window.location.hash.startsWith('#world:') && performance.now() - t0 < 1500) {
+            await new Promise(r => setTimeout(r, 50));
+          }
+          const afterWheel = window.__PREVIEW_TOUR__.getStatus();
+          const hashAfterWheel = window.location.hash;
+          document.querySelector('[data-ext-item-id="kryeit.replay-tour"]').click();
+          await new Promise(r => setTimeout(r, 80));
+          const afterControlBarReplay = window.__PREVIEW_TOUR__.getStatus();
+          document.querySelector('[data-tour-action="exit"]').click();
+          const afterExit = window.__PREVIEW_TOUR__.getStatus();
+          return { whileReplay, afterWheel, hashAfterWheel, afterControlBarReplay, afterExit };
+        })()""")
+        if nav_check["whileReplay"]["state"] != "playing":
+            failures.append(f"Replay button failed: {nav_check['whileReplay']}")
+        if nav_check["afterWheel"]["state"] != "paused" or nav_check["afterWheel"]["suppressingHash"] is not False:
+            failures.append(f"Wheel input did not pause/un-suppress tour: {nav_check['afterWheel']}")
+        if not nav_check["hashAfterWheel"].startswith("#world:"):
+            failures.append(f"URL hash sync did not resume after manual navigation: {nav_check['hashAfterWheel']!r}")
+        if nav_check["afterControlBarReplay"]["state"] != "playing":
+            failures.append(f"Control bar Replay Tour failed: {nav_check['afterControlBarReplay']}")
+        if nav_check["afterExit"]["state"] != "idle" or nav_check["afterExit"]["hudVisible"]:
+            failures.append(f"Exit button failed: {nav_check['afterExit']}")
+
+        # Test Privacy-Respecting Analytics Beacon -> /metrics
+        telemetry_check = cdp_eval(cdp, """(async () => {
+          const a = window.__SPECTRUM_APP__.analytics;
+          const statusBefore = a.getStatus();
+          const built = a.buildPayload();
+          // Re-inject a sample so flush has latency samples too
+          a.recordTileSample({ loadMs: 12.5, decodeMs: 3.4 });
+          const flushed = a.flush(false);
+          await new Promise(r => setTimeout(r, 250));
+          const statusAfter = a.getStatus();
+
+          // Test opt-out via settings (leave false across reload so unload emits zero beacons)
+          window.KryeitMapUI.setSetting('privacy', 'analyticsEnabled', false);
+          const allowedOptOut = a.isTelemetryAllowed();
+          const flushedOptOut = a.flush(false);
+
+          return {
+            statusBefore,
+            payloadBytes: new TextEncoder().encode(built.json).length,
+            payload: built.payload,
+            cookies: document.cookie,
+            flushed,
+            statusAfter,
+            allowedOptOut,
+            flushedOptOut,
+          };
+        })()""")
+        if telemetry_check["cookies"] != "":
+            failures.append(f"Cookies present in preview: {telemetry_check['cookies']!r}")
+        if telemetry_check["payloadBytes"] > 4096:
+            failures.append(f"Telemetry payload > 4096 bytes: {telemetry_check['payloadBytes']}")
+        if not telemetry_check["flushed"] or telemetry_check["allowedOptOut"] is not False or telemetry_check["flushedOptOut"] is not False:
+            failures.append(f"Telemetry opt-out / flush behavior failed: {telemetry_check}")
+        if telemetry_check["payload"].get("vramBytes", 0) <= 0:
+            failures.append(f"Expected vramBytes > 0, got {telemetry_check['payload']}")
+
+        def sum_beacons(body: str) -> int:
+            return sum(int(x) for x in re.findall(r'^kryeit_mapper_client_beacons_total\{[^}]*\}\s+(\d+)', body, re.M))
+
+        with urllib.request.urlopen(f"{origin}/metrics", timeout=5.0) as resp:
+            metrics_body = resp.read().decode("utf-8")
+        if "kryeit_mapper_client_beacons_total{" not in metrics_body:
+            failures.append("Prometheus /metrics missing kryeit_mapper_client_beacons_total after beacon")
+        beacons_after_flush = sum_beacons(metrics_body)
+        if beacons_after_flush < 1:
+            failures.append(f"Expected client beacon count >= 1 in /metrics, got: {beacons_after_flush}")
+
+        # Verify DNT=1 overrides analyticsEnabled=true on fresh load
+        dnt_script_id = cdp.call("Page.addScriptToEvaluateOnNewDocument", {
+            "source": "Object.defineProperty(navigator, 'doNotTrack', { get: () => '1', configurable: true });"
+        }).get("identifier")
+        cdp.call("Page.reload", {"ignoreCache": True})
+        dnt_deadline = time.monotonic() + 20.0
+        dnt_status = None
+        while time.monotonic() < dnt_deadline:
+            cdp.pump_events(0.1)
+            drain_cdp_events(cdp, net_state)
+            dnt_status = cdp_eval(cdp, "window.__SPECTRUM_APP__?.analytics?.getStatus?.() || null")
+            if isinstance(dnt_status, dict) and window_ready_check(cdp):
+                break
+            time.sleep(0.15)
+        dnt_check = cdp_eval(cdp, """(() => {
+          const a = window.__SPECTRUM_APP__.analytics;
+          window.KryeitMapUI.setSetting('privacy', 'analyticsEnabled', true);
+          window.KryeitMapUI.emit('ui:openMenu', { pageId: 'settings' });
+          const sw = document.querySelector('[data-setting-key="privacy.analyticsEnabled"]');
+          const notice = document.querySelector('[data-setting-notice="privacy.analyticsEnabled"]')?.textContent || '';
+          const flushed = a.flush(false);
+          return {
+            allowed: a.isTelemetryAllowed(),
+            dntOrGpc: a.getStatus().dntOrGpc,
+            switchDisabled: sw ? sw.disabled : null,
+            notice,
+            flushed,
+          };
+        })()""")
+        if dnt_script_id:
+            cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": dnt_script_id})
+        if dnt_check["allowed"] is not False or dnt_check["dntOrGpc"] is not True or dnt_check["flushed"] is not False or dnt_check["switchDisabled"] is not True:
+            failures.append(f"DNT override verification failed: {dnt_check}")
+
+        with urllib.request.urlopen(f"{origin}/metrics", timeout=5.0) as resp:
+            metrics_after_dnt = resp.read().decode("utf-8")
+        beacons_after_dnt = sum_beacons(metrics_after_dnt)
+        if beacons_after_dnt != beacons_after_flush:
+            failures.append(f"Expected zero additional beacons under opt-out/DNT ({beacons_after_flush} -> {beacons_after_dnt})")
+
+        net_state["shutting_down"] = True
+        cdp.pump_events(0.15)
+        drain_cdp_events(cdp, net_state)
+        if net_state["js_exceptions"]:
+            failures.append(f"/preview/ JS exceptions: {net_state['js_exceptions']}")
+        if net_state["console_errors"]:
+            failures.append(f"/preview/ console errors: {net_state['console_errors']}")
+        if net_state["log_errors"]:
+            failures.append(f"/preview/ log errors: {net_state['log_errors']}")
+        if net_state["http_errors"]:
+            failures.append(f"/preview/ HTTP 4xx/5xx errors: {net_state['http_errors']}")
+        if net_state["external_urls"]:
+            failures.append(f"/preview/ external URLs: {net_state['external_urls']}")
+        if net_state["network_failures"]:
+            failures.append(f"/preview/ network failures: {net_state['network_failures']}")
+
+        return {
+            "passed": len(failures) == 0,
+            "failures": failures,
+            "tourFinalShot": saltsville_check["finalShot"],
+            "experimentalToggle": exp_check,
+            "telemetry": telemetry_check,
+            "dntOverride": dnt_check,
+            "httpErrorCount": len(net_state["http_errors"]),
+            "totalRequests": net_state["total_requests"],
+        }
+    finally:
+        if preview_srv is not None and preview_srv.poll() is None:
+            preview_srv.terminate()
+            try:
+                preview_srv.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                preview_srv.kill()
+
+
+def window_ready_check(cdp: CdpWebSocket) -> bool:
+    return bool(cdp_eval(cdp, "Boolean(window.__SPECTRUM_DEBUG__ && window.KryeitMapUI)"))
 
 
 def run_verification(port: int, timeout: int) -> tuple[bool, dict]:
@@ -838,6 +1170,11 @@ def run_verification(port: int, timeout: int) -> tuple[bool, dict]:
 
             net_state["shutting_down"] = True
 
+            # Verify /preview subpath, read-only capability gating, tour, experimental toggle & telemetry
+            preview_report = verify_preview_subpath(tmp_out, port + 1, cdp, timeout)
+            if not preview_report.get("passed"):
+                failures.extend([f"[preview] {f}" for f in preview_report.get("failures", [])])
+
             # Evaluate all assertions
             ast = debug.get("assetStats") or {}
             if debug.get("regionsReady", 0) < 2:
@@ -943,6 +1280,7 @@ def run_verification(port: int, timeout: int) -> tuple[bool, dict]:
                     "postReadyMaxLongtaskMs": round(post_ready_max_lt, 2),
                     "postReadyLongtasksOver50ms": len(post_ready_over_50),
                 },
+                "preview": preview_report,
                 "failures": failures,
             }
             return len(failures) == 0, report

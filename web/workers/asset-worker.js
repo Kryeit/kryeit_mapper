@@ -7,6 +7,9 @@
 
 (function (G) {
   const T = 32;
+  let BASE = typeof self !== 'undefined' && self.location
+    ? new URL('../', self.location.href).href
+    : '/';
   const DIRS = ['east', 'west', 'up', 'down', 'south', 'north'];
   const DI = { east: 0, west: 1, up: 2, down: 3, south: 4, north: 5 };
   const NRM = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
@@ -455,7 +458,7 @@
 
     async function fallbackSingle(path) {
       const rel = path.startsWith('assets/') ? path.slice(7) : path;
-      const r = await fetch('/assets/' + rel, { cache: 'no-store' });
+      const r = await fetch(BASE + 'assets/' + rel, { cache: 'no-store' });
       if (!r.ok) return null;
       if (path.endsWith('.png')) return new Uint8Array(await r.arrayBuffer());
       return await r.text();
@@ -469,7 +472,7 @@
       const paths = batch.map(item => item.path);
       stats.batchRequests++;
       try {
-        const res = await fetch('/api/assets/batch', {
+        const res = await fetch(BASE + 'api/assets/batch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ paths }),
@@ -1905,6 +1908,7 @@
 
     G.onmessage = async e => {
       const m = e.data;
+      if (m.baseUrl) BASE = String(m.baseUrl).replace(/\/?$/, '/');
       if (m.port) {
         const port = m.port;
         port.onmessage = ev => handlePortMessage(port, ev.data);
@@ -1913,7 +1917,7 @@
       if (!m.init) return;
       let ctIndex = [];
       try {
-        const res = await fetch('/api/assets/ct-index', { cache: 'no-store' });
+        const res = await fetch(BASE + 'api/assets/ct-index', { cache: 'no-store' });
         if (res.ok) ctIndex = await res.json();
       } catch (_e) { /* optional */ }
       lib = createLibrary(

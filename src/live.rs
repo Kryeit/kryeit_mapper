@@ -106,6 +106,16 @@ impl LiveState {
         }
     }
 
+    pub fn has_tracks(&self) -> bool {
+        self.track_path.as_ref().is_some_and(|p| p.is_file())
+            || self.sent.lock().unwrap().tracks.iter().any(Option::is_some)
+    }
+
+    pub fn has_trains(&self) -> bool {
+        self.config.key.as_deref().is_some_and(|k| !k.is_empty())
+            || self.sent.lock().unwrap().trains.is_some()
+    }
+
     /// The answer, or `None` if the request isn't for this module.
     pub fn respond(
         &self,

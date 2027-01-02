@@ -1,29 +1,39 @@
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::assets::AssetStore;
 use crate::biome::BiomeRegistry;
-use crate::bodies::{bodies_json, read_body};
+use crate::bodies::{bodies_count, bodies_json, read_body};
 use crate::cull::CaveCullConfig;
 use crate::live::{LiveConfig, LiveState};
 use crate::markers::WorldConf;
 use crate::packer::{pack_region_file, PackMetrics, PackedRegion};
+use crate::telemetry::{Route, ServerGaugeSnapshot, TelemetryRegistry, TileKindLabel, TileOutcome};
 
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 pub const DEFAULT_TILE_CACHE_BYTES: usize = 256 * 1024 * 1024;
 pub const REGIONS_INDEX_FILENAME: &str = "regions_index.json";
+
+pub fn normalize_base_path(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(format!("/{trimmed}"))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -34,6 +44,8 @@ pub struct ServerConfig {
     pub cull_cfg: CaveCullConfig,
     pub default_regions: Vec<String>,
     pub live: LiveConfig,
+    pub base_path: Option<String>,
+    pub read_only: bool,
 }
 
 impl Default for ServerConfig {
@@ -46,6 +58,8 @@ impl Default for ServerConfig {
             cull_cfg: CaveCullConfig::default(),
             default_regions: vec!["r.-1.0".to_string(), "r.0.0".to_string()],
             live: LiveConfig::default(),
+            base_path: None,
+            read_only: false,
         }
     }
 }
@@ -429,6 +443,7 @@ fn fallback_metrics(
 
 pub struct ServerState {
     pub config: ServerConfig,
+    pub base_path: Option<String>,
     pub world_conf: RwLock<WorldConf>,
     pub biomes: Arc<BiomeRegistry>,
     pub assets: Arc<AssetStore>,
@@ -436,6 +451,8 @@ pub struct ServerState {
     pub regions: RwLock<HashMap<(i32, i32), StoredRegion>>,
     pub catalog: RwLock<HashMap<(i32, i32), RegionSummary>>,
     pub tile_cache: Mutex<TileLruCache>,
+    pub telemetry: TelemetryRegistry,
+    bodies_indexed: AtomicUsize,
     live: LiveState,
     sse_clients: Mutex<Vec<mpsc::Sender<String>>>,
     shutdown: AtomicBool,
@@ -457,9 +474,12 @@ impl ServerState {
         }
         let ct_index_json =
             serde_json::to_vec(&assets.build_ct_index()).unwrap_or_else(|_| b"[]".to_vec());
+        let base_path = normalize_base_path(config.base_path.as_deref());
+        let bodies_indexed = config.out_dir.as_deref().map(bodies_count).unwrap_or(0);
         Arc::new(Self {
             live: LiveState::new(config.live.clone(), config.world_dir.as_deref()),
             config,
+            base_path,
             world_conf: RwLock::new(world_conf),
             biomes,
             assets,
@@ -467,6 +487,8 @@ impl ServerState {
             regions: RwLock::new(reg_map),
             catalog: RwLock::new(cat_map),
             tile_cache: Mutex::new(TileLruCache::new(DEFAULT_TILE_CACHE_BYTES)),
+            telemetry: TelemetryRegistry::new(),
+            bodies_indexed: AtomicUsize::new(bodies_indexed),
             sse_clients: Mutex::new(Vec::new()),
             shutdown: AtomicBool::new(false),
         })
@@ -488,9 +510,12 @@ impl ServerState {
         }
         let ct_index_json =
             serde_json::to_vec(&assets.build_ct_index()).unwrap_or_else(|_| b"[]".to_vec());
+        let base_path = normalize_base_path(config.base_path.as_deref());
+        let bodies_indexed = config.out_dir.as_deref().map(bodies_count).unwrap_or(0);
         Arc::new(Self {
             live: LiveState::new(config.live.clone(), config.world_dir.as_deref()),
             config,
+            base_path,
             world_conf: RwLock::new(world_conf),
             biomes,
             assets,
@@ -498,6 +523,8 @@ impl ServerState {
             regions: RwLock::new(HashMap::new()),
             catalog: RwLock::new(cat_map),
             tile_cache: Mutex::new(TileLruCache::new(max_cache_bytes)),
+            telemetry: TelemetryRegistry::new(),
+            bodies_indexed: AtomicUsize::new(bodies_indexed),
             sse_clients: Mutex::new(Vec::new()),
             shutdown: AtomicBool::new(false),
         })
@@ -514,6 +541,16 @@ impl ServerState {
         self.catalog.read().unwrap().len()
     }
 
+    pub fn bodies_count(&self) -> usize {
+        if let Some(out_dir) = self.config.out_dir.as_deref() {
+            let count = bodies_count(out_dir);
+            self.bodies_indexed.store(count, Ordering::Relaxed);
+            count
+        } else {
+            self.bodies_indexed.load(Ordering::Relaxed)
+        }
+    }
+
     /// Load a binary tile (`.kt1r`, `.kt1f`, or `.kt1b`) from in-memory `regions` first,
     /// falling back to the bounded LRU disk cache backed by `config.out_dir`.
     pub fn read_tile_bytes(
@@ -522,6 +559,16 @@ impl ServerState {
         rz: i32,
         kind: TileKind,
     ) -> Option<(Arc<Vec<u8>>, String)> {
+        self.read_tile_bytes_tracked(rx, rz, kind)
+            .map(|(bytes, etag, _)| (bytes, etag))
+    }
+
+    fn read_tile_bytes_tracked(
+        &self,
+        rx: i32,
+        rz: i32,
+        kind: TileKind,
+    ) -> Option<(Arc<Vec<u8>>, String, TileOutcome)> {
         {
             let guard = self.regions.read().unwrap();
             if let Some(reg) = guard.get(&(rx, rz)) {
@@ -530,7 +577,7 @@ impl ServerState {
                     TileKind::Kt1f => (&reg.kt1f, &reg.etag_f),
                     TileKind::Kt1b => (&reg.kt1b, &reg.etag_b),
                 };
-                return Some((Arc::new(bytes.clone()), etag.clone()));
+                return Some((Arc::new(bytes.clone()), etag.clone(), TileOutcome::Hit));
             }
         }
 
@@ -541,8 +588,8 @@ impl ServerState {
         let cache_key = (rx, rz, kind, version);
         {
             let mut cache = self.tile_cache.lock().unwrap();
-            if let Some(hit) = cache.get(cache_key) {
-                return Some(hit);
+            if let Some((bytes, etag)) = cache.get(cache_key) {
+                return Some((bytes, etag, TileOutcome::Hit));
             }
         }
 
@@ -555,10 +602,11 @@ impl ServerState {
             let mut cache = self.tile_cache.lock().unwrap();
             cache.insert(cache_key, Arc::clone(&arc), etag.clone());
         }
-        Some((arc, etag))
+        Some((arc, etag, TileOutcome::Miss))
     }
 
     pub fn broadcast_sse(&self, event: &str, data_json: &str) {
+        self.telemetry.record_sse_event(event);
         let msg = format!("event: {event}\ndata: {data_json}\n\n");
         let mut clients = self.sse_clients.lock().unwrap();
         clients.retain(|tx| tx.send(msg.clone()).is_ok());
@@ -624,6 +672,16 @@ impl ServerState {
         if default_regions.is_empty() {
             default_regions = self.region_summaries().into_iter().map(|r| r.key).collect();
         }
+        let has_bluemap = self
+            .config
+            .live
+            .bluemap
+            .as_deref()
+            .is_some_and(|s| !s.is_empty());
+        let has_tracks = self.live.has_tracks();
+        let has_bodies = self.bodies_count() > 0;
+        let has_trains = self.live.has_trains();
+        let can_repack = !self.config.read_only && self.config.world_dir.is_some();
         json!({
             "name": wc.name,
             "dimension": wc.dimension,
@@ -642,7 +700,15 @@ impl ServerState {
             "biomeCount": self.biomes.biomes.len(),
             "assetCount": self.assets.metrics.total_assets,
             "markerCount": wc.marker_count,
-            "markerSetCount": wc.marker_set_count
+            "markerSetCount": wc.marker_set_count,
+            "capabilities": {
+                "claims": has_bluemap,
+                "players": has_bluemap,
+                "tracks": has_tracks,
+                "bodies": has_bodies,
+                "trains": has_trains,
+                "repack": can_repack
+            }
         })
     }
 
@@ -951,13 +1017,15 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
             Ok(None) => break,
             Err(e) => {
                 if e.kind() != io::ErrorKind::WouldBlock && e.kind() != io::ErrorKind::TimedOut {
-                    let _ = send_json(
+                    if let Ok(n) = send_json(
                         &mut writer,
                         400,
                         &json!({"error": format!("bad request: {e}")}),
                         false,
                         true,
-                    );
+                    ) {
+                        state.telemetry.record_http(Route::Other, 400, n);
+                    }
                 }
                 break;
             }
@@ -980,35 +1048,76 @@ fn handle_connection(stream: TcpStream, state: Arc<ServerState>) {
             !conn_hdr.contains("close")
         };
 
-        if req.method == "GET" && path == "/api/events" {
+        let is_head = req.method == "HEAD";
+        let close_after = !keep_alive;
+
+        let effective_path: &str = if let Some(bp) = state.base_path.as_deref() {
+            if path == bp {
+                let loc = if query.is_empty() {
+                    format!("{bp}/")
+                } else {
+                    format!("{bp}/?{query}")
+                };
+                match send_301(&mut writer, &loc, close_after) {
+                    Ok(n) => {
+                        state.telemetry.record_http(Route::Index, 301, n);
+                        if close_after {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+            } else if let Some(rest) = path.strip_prefix(bp) {
+                if rest.starts_with('/') {
+                    rest
+                } else {
+                    path.as_str()
+                }
+            } else {
+                path.as_str()
+            }
+        } else {
+            path.as_str()
+        };
+
+        if req.method == "GET" && effective_path == "/api/events" {
             handle_sse(&mut writer, &state);
             break;
         }
 
-        let is_head = req.method == "HEAD";
-        let close_after = !keep_alive;
-        let ok = dispatch_request(
+        match dispatch_request(
             &req,
-            &path,
+            effective_path,
             query,
             is_head,
             close_after,
             &state,
             &mut writer,
-        );
-        if ok.is_err() || close_after {
-            break;
+        ) {
+            Ok((route, status, bytes_sent)) => {
+                state.telemetry.record_http(route, status, bytes_sent);
+                if close_after {
+                    break;
+                }
+            }
+            Err(_) => break,
         }
     }
 }
 
 fn handle_sse(writer: &mut TcpStream, state: &Arc<ServerState>) {
+    let _sse_guard = state.telemetry.enter_sse();
     let _ = writer.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut peer_probe = writer.try_clone().ok();
+    if let Some(probe) = peer_probe.as_ref() {
+        let _ = probe.set_read_timeout(Some(Duration::from_millis(2)));
+    }
     let headers = concat!(
         "HTTP/1.1 200 OK\r\n",
         "Content-Type: text/event-stream; charset=utf-8\r\n",
         "Cache-Control: no-cache\r\n",
-        "Connection: keep-alive\r\n",
+        "Connection: close\r\n",
         "Access-Control-Allow-Origin: *\r\n",
         "X-Accel-Buffering: no\r\n",
         "\r\n"
@@ -1039,24 +1148,53 @@ fn handle_sse(writer: &mut TcpStream, state: &Arc<ServerState>) {
         })
     };
     let initial = format!("event: hello\ndata: {hello}\n\n");
+    state.telemetry.record_sse_event("hello");
     if writer.write_all(initial.as_bytes()).is_err() || writer.flush().is_err() {
         return;
     }
+    state
+        .telemetry
+        .record_http(Route::ApiEvents, 200, headers.len() + initial.len());
 
+    let mut idle_secs = 0u64;
+    let heartbeat_secs = SSE_HEARTBEAT_INTERVAL.as_secs().max(1);
+    let mut probe_buf = [0u8; 1];
     loop {
         if state.shutdown.load(Ordering::SeqCst) {
             break;
         }
-        match rx.recv_timeout(SSE_HEARTBEAT_INTERVAL) {
+        match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(msg) => {
+                idle_secs = 0;
                 if writer.write_all(msg.as_bytes()).is_err() || writer.flush().is_err() {
                     break;
                 }
+                state
+                    .telemetry
+                    .record_http_bytes(Route::ApiEvents, msg.len());
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                let hb = format!("event: heartbeat\ndata: {{\"ts\":{}}}\n\n", now_millis());
-                if writer.write_all(hb.as_bytes()).is_err() || writer.flush().is_err() {
-                    break;
+                if let Some(probe) = peer_probe.as_mut() {
+                    match probe.read(&mut probe_buf) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(e)
+                            if e.kind() == io::ErrorKind::WouldBlock
+                                || e.kind() == io::ErrorKind::TimedOut => {}
+                        Err(_) => break,
+                    }
+                }
+                idle_secs += 1;
+                if idle_secs >= heartbeat_secs {
+                    idle_secs = 0;
+                    let hb = format!("event: heartbeat\ndata: {{\"ts\":{}}}\n\n", now_millis());
+                    if writer.write_all(hb.as_bytes()).is_err() || writer.flush().is_err() {
+                        break;
+                    }
+                    state.telemetry.record_sse_event("heartbeat");
+                    state
+                        .telemetry
+                        .record_http_bytes(Route::ApiEvents, hb.len());
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1072,70 +1210,146 @@ fn dispatch_request(
     close: bool,
     state: &Arc<ServerState>,
     writer: &mut TcpStream,
-) -> io::Result<()> {
+) -> io::Result<(Route, u16, usize)> {
     if req.method == "OPTIONS" {
-        return send_empty_options(writer, close);
+        let n = send_empty_options(writer, close)?;
+        return Ok((Route::Other, 204, n));
     }
 
     let is_get_or_head = req.method == "GET" || req.method == "HEAD";
 
+    if is_get_or_head && path == "/metrics" {
+        let (tile_cache_bytes, tile_cache_entries) = {
+            let cache = state.tile_cache.lock().unwrap();
+            (cache.used_bytes(), cache.len())
+        };
+        let gauges = ServerGaugeSnapshot {
+            tile_cache_bytes,
+            tile_cache_entries,
+            regions_indexed: state.region_count(),
+            bodies_indexed: state.bodies_count(),
+        };
+        let body = state.telemetry.render_prometheus(gauges);
+        let n = send_bytes(
+            writer,
+            200,
+            "text/plain; version=0.0.4; charset=utf-8",
+            body.as_bytes(),
+            &[("Cache-Control", "no-store")],
+            is_head,
+            close,
+        )?;
+        return Ok((Route::Metrics, 200, n));
+    }
+
+    if req.method == "POST" && path == "/api/telemetry" {
+        return match state.telemetry.record_json_bytes(&req.body) {
+            Ok(()) => {
+                let n = send_bytes(
+                    writer,
+                    204,
+                    "text/plain; charset=utf-8",
+                    &[],
+                    &[("Cache-Control", "no-store")],
+                    false,
+                    close,
+                )?;
+                Ok((Route::ApiTelemetry, 204, n))
+            }
+            Err(err) => {
+                let status = err.status_code();
+                let n = send_json(
+                    writer,
+                    status,
+                    &json!({"error": err.message()}),
+                    false,
+                    close,
+                )?;
+                Ok((Route::ApiTelemetry, status, n))
+            }
+        };
+    }
+
     if is_get_or_head && path == "/api/config" {
         let val = state.build_config_json();
-        return send_json(writer, 200, &val, is_head, close);
+        let n = send_json(writer, 200, &val, is_head, close)?;
+        return Ok((Route::ApiConfig, 200, n));
     }
 
     if is_get_or_head && path == "/api/regions" {
         let list = state.region_summaries();
-        return send_json(writer, 200, &json!(list), is_head, close);
+        let n = send_json(writer, 200, &json!(list), is_head, close)?;
+        return Ok((Route::ApiRegions, 200, n));
     }
 
     if is_get_or_head && path == "/api/bodies" {
         let list = state.config.out_dir.as_deref().map(bodies_json);
         let val = json!({ "bodies": list.unwrap_or_else(|| json!([])) });
-        return send_json(writer, 200, &val, is_head, close);
+        let n = send_json(writer, 200, &val, is_head, close)?;
+        return Ok((Route::ApiBodies, 200, n));
     }
 
     if is_get_or_head && path.starts_with("/bodies/") {
+        let t0 = Instant::now();
         let hash = path["/bodies/".len()..].strip_suffix(".kt1d");
         let out_dir = state.config.out_dir.as_deref();
         return match out_dir.zip(hash).and_then(|(dir, h)| read_body(dir, h)) {
             // The name is the hash of what is in it, so it never changes.
-            Some(bytes) => send_bytes(
-                writer,
-                200,
-                "application/octet-stream",
-                &bytes,
-                &[("Cache-Control", "public, max-age=31536000, immutable")],
-                is_head,
-                close,
-            ),
-            None => send_json(
-                writer,
-                404,
-                &json!({"error": "body not found", "path": path}),
-                is_head,
-                close,
-            ),
+            Some(bytes) => {
+                state.telemetry.record_tile(
+                    TileKindLabel::Kt1d,
+                    TileOutcome::Miss,
+                    Some(t0.elapsed()),
+                );
+                let n = send_bytes(
+                    writer,
+                    200,
+                    "application/octet-stream",
+                    &bytes,
+                    &[("Cache-Control", "public, max-age=31536000, immutable")],
+                    is_head,
+                    close,
+                )?;
+                Ok((Route::Bodies, 200, n))
+            }
+            None => {
+                state.telemetry.record_tile(
+                    TileKindLabel::Kt1d,
+                    TileOutcome::NotFound,
+                    Some(t0.elapsed()),
+                );
+                let n = send_json(
+                    writer,
+                    404,
+                    &json!({"error": "body not found", "path": path}),
+                    is_head,
+                    close,
+                )?;
+                Ok((Route::Bodies, 404, n))
+            }
         };
     }
 
     if is_get_or_head && path == "/api/biomes" {
         let val = state.build_biomes_json();
-        return send_json(writer, 200, &val, is_head, close);
+        let n = send_json(writer, 200, &val, is_head, close)?;
+        return Ok((Route::ApiBiomes, 200, n));
     }
 
     if is_get_or_head && path == "/api/markers" {
         let val = state.world_conf.read().unwrap().markers_json();
-        return send_json(writer, 200, &val, is_head, close);
+        let n = send_json(writer, 200, &val, is_head, close)?;
+        return Ok((Route::ApiMarkers, 200, n));
     }
 
     if is_get_or_head && path == "/api/metrics" {
         let val = state.build_metrics_json();
-        return send_json(writer, 200, &val, is_head, close);
+        let n = send_json(writer, 200, &val, is_head, close)?;
+        return Ok((Route::ApiMetrics, 200, n));
     }
 
     if is_get_or_head && path == "/api/assets/ct-index" {
-        return send_bytes(
+        let n = send_bytes(
             writer,
             200,
             "application/json; charset=utf-8",
@@ -1143,74 +1357,115 @@ fn dispatch_request(
             &[("Cache-Control", "no-store")],
             is_head,
             close,
-        );
+        )?;
+        return Ok((Route::ApiAssets, 200, n));
     }
 
     if is_get_or_head && path.starts_with("/tiles/") {
+        let t0 = Instant::now();
         let rest = &path["/tiles/".len()..];
         if let Some((rx, rz, ext)) = parse_tile_filename(rest) {
             let kind_opt = match ext {
-                "kt1r" => Some(TileKind::Kt1r),
-                "kt1f" => Some(TileKind::Kt1f),
+                "kt1r" => Some((TileKind::Kt1r, TileKindLabel::Kt1r)),
+                "kt1f" => Some((TileKind::Kt1f, TileKindLabel::Kt1f)),
                 _ => None,
             };
-            if let Some(kind) = kind_opt {
-                if let Some((bytes, etag)) = state.read_tile_bytes(rx, rz, kind) {
+            if let Some((kind, label)) = kind_opt {
+                if let Some((bytes, etag, source_outcome)) =
+                    state.read_tile_bytes_tracked(rx, rz, kind)
+                {
                     if req.headers.get("if-none-match").map(|s| s.as_str()) == Some(etag.as_str()) {
-                        return send_304(writer, &etag, close);
+                        state.telemetry.record_tile(
+                            label,
+                            TileOutcome::NotModified,
+                            Some(t0.elapsed()),
+                        );
+                        let n = send_304(writer, &etag, close)?;
+                        return Ok((Route::Tiles, 304, n));
                     }
-                    return send_binary_tile(writer, &bytes, &etag, is_head, close);
+                    state
+                        .telemetry
+                        .record_tile(label, source_outcome, Some(t0.elapsed()));
+                    let n = send_binary_tile(writer, &bytes, &etag, is_head, close)?;
+                    return Ok((Route::Tiles, 200, n));
                 }
-                return send_json(
+                state
+                    .telemetry
+                    .record_tile(label, TileOutcome::NotFound, Some(t0.elapsed()));
+                let n = send_json(
                     writer,
                     404,
                     &json!({"error": "region tile not found", "rx": rx, "rz": rz}),
                     is_head,
                     close,
-                );
+                )?;
+                return Ok((Route::Tiles, 404, n));
             }
         }
-        return send_json(
+        let n = send_json(
             writer,
             404,
             &json!({"error": "invalid tile path", "path": path}),
             is_head,
             close,
-        );
+        )?;
+        return Ok((Route::Tiles, 404, n));
     }
 
     if is_get_or_head && path.starts_with("/biomes/") {
+        let t0 = Instant::now();
         let rest = &path["/biomes/".len()..];
         if let Some((rx, rz, ext)) = parse_tile_filename(rest) {
             if ext == "kt1b" {
-                if let Some((bytes, etag)) = state.read_tile_bytes(rx, rz, TileKind::Kt1b) {
+                if let Some((bytes, etag, source_outcome)) =
+                    state.read_tile_bytes_tracked(rx, rz, TileKind::Kt1b)
+                {
                     if req.headers.get("if-none-match").map(|s| s.as_str()) == Some(etag.as_str()) {
-                        return send_304(writer, &etag, close);
+                        state.telemetry.record_tile(
+                            TileKindLabel::Kt1b,
+                            TileOutcome::NotModified,
+                            Some(t0.elapsed()),
+                        );
+                        let n = send_304(writer, &etag, close)?;
+                        return Ok((Route::Biomes, 304, n));
                     }
-                    return send_binary_tile(writer, &bytes, &etag, is_head, close);
+                    state.telemetry.record_tile(
+                        TileKindLabel::Kt1b,
+                        source_outcome,
+                        Some(t0.elapsed()),
+                    );
+                    let n = send_binary_tile(writer, &bytes, &etag, is_head, close)?;
+                    return Ok((Route::Biomes, 200, n));
                 }
-                return send_json(
+                state.telemetry.record_tile(
+                    TileKindLabel::Kt1b,
+                    TileOutcome::NotFound,
+                    Some(t0.elapsed()),
+                );
+                let n = send_json(
                     writer,
                     404,
                     &json!({"error": "biome tile not found", "rx": rx, "rz": rz}),
                     is_head,
                     close,
-                );
+                )?;
+                return Ok((Route::Biomes, 404, n));
             }
         }
-        return send_json(
+        let n = send_json(
             writer,
             404,
             &json!({"error": "invalid biome tile path", "path": path}),
             is_head,
             close,
-        );
+        )?;
+        return Ok((Route::Biomes, 404, n));
     }
 
     if is_get_or_head && path.starts_with("/assets/") {
         let rel = &path["/assets/".len()..];
         if let Some(entry) = state.assets.get(rel) {
-            return send_bytes(
+            let n = send_bytes(
                 writer,
                 200,
                 entry.content_type,
@@ -1218,15 +1473,17 @@ fn dispatch_request(
                 &[],
                 is_head,
                 close,
-            );
+            )?;
+            return Ok((Route::Assets, 200, n));
         }
-        return send_json(
+        let n = send_json(
             writer,
             404,
             &json!({"error": "asset not found", "path": rel}),
             is_head,
             close,
-        );
+        )?;
+        return Ok((Route::Assets, 404, n));
     }
 
     if req.method == "POST" && path == "/api/assets/batch" {
@@ -1237,33 +1494,52 @@ fn dispatch_request(
         let parsed: BatchReq = match serde_json::from_slice(&req.body) {
             Ok(p) => p,
             Err(e) => {
-                return send_json(
+                let n = send_json(
                     writer,
                     400,
                     &json!({"error": format!("invalid JSON body: {e}")}),
                     false,
                     close,
-                );
+                )?;
+                return Ok((Route::ApiAssets, 400, n));
             }
         };
         let resolved = state.assets.batch_lookup(&parsed.paths);
-        return send_json(writer, 200, &json!({ "assets": resolved }), false, close);
+        let n = send_json(writer, 200, &json!({ "assets": resolved }), false, close)?;
+        return Ok((Route::ApiAssets, 200, n));
     }
 
     if req.method == "POST" && path == "/api/repack" {
+        if state.config.read_only {
+            let n = send_json(
+                writer,
+                403,
+                &json!({"error": "server is in read-only mode"}),
+                false,
+                close,
+            )?;
+            return Ok((Route::Other, 403, n));
+        }
         let target = parse_repack_coords(query, &req.body);
         let Some((rx, rz)) = target else {
-            return send_json(
+            let n = send_json(
                 writer,
                 400,
                 &json!({"error": "missing or invalid rx/rz query or JSON body"}),
                 false,
                 close,
-            );
+            )?;
+            return Ok((Route::Other, 400, n));
         };
         return match state.repack_region(rx, rz) {
-            Ok(summary) => send_json(writer, 200, &json!(summary), false, close),
-            Err((status, msg)) => send_json(writer, status, &json!({"error": msg}), false, close),
+            Ok(summary) => {
+                let n = send_json(writer, 200, &json!(summary), false, close)?;
+                Ok((Route::Other, 200, n))
+            }
+            Err((status, msg)) => {
+                let n = send_json(writer, status, &json!({"error": msg}), false, close)?;
+                Ok((Route::Other, status, n))
+            }
         };
     }
 
@@ -1275,20 +1551,22 @@ fn dispatch_request(
             &[("Cache-Control", "no-store")]
         };
         let kind = "application/json; charset=utf-8";
-        return send_bytes(writer, r.status, kind, &r.body, headers, is_head, close);
+        let n = send_bytes(writer, r.status, kind, &r.body, headers, is_head, close)?;
+        return Ok((Route::ApiLive, r.status, n));
     }
 
     if is_get_or_head {
         return serve_static_file(writer, &state.config.web_dir, path, is_head, close);
     }
 
-    send_json(
+    let n = send_json(
         writer,
         404,
         &json!({"error": "not found", "path": path}),
         is_head,
         close,
-    )
+    )?;
+    Ok((Route::Other, 404, n))
 }
 
 fn serve_static_file(
@@ -1297,7 +1575,8 @@ fn serve_static_file(
     req_path: &str,
     is_head: bool,
     close: bool,
-) -> io::Result<()> {
+) -> io::Result<(Route, u16, usize)> {
+    let is_index = matches!(req_path, "/" | "" | "/index.html");
     let rel = match req_path {
         "/" | "" | "/index.html" => "index.html",
         "/app.js" => {
@@ -1317,48 +1596,52 @@ fn serve_static_file(
             .split('/')
             .any(|seg| seg == ".." || seg.is_empty() || seg == ".")
     {
-        return send_json(
+        let n = send_json(
             writer,
             403,
             &json!({"error": "forbidden static path"}),
             is_head,
             close,
-        );
+        )?;
+        return Ok((Route::Other, 403, n));
     }
 
     let Ok(canon_root) = fs::canonicalize(web_dir) else {
-        return send_json(
+        let n = send_json(
             writer,
             404,
             &json!({"error": "web directory not found", "path": req_path}),
             is_head,
             close,
-        );
+        )?;
+        return Ok((Route::Other, 404, n));
     };
 
     let candidate = canon_root.join(rel);
     let Ok(canon_file) = fs::canonicalize(&candidate) else {
-        return send_json(
+        let n = send_json(
             writer,
             404,
             &json!({"error": "file not found", "path": req_path}),
             is_head,
             close,
-        );
+        )?;
+        return Ok((Route::Other, 404, n));
     };
     if !canon_file.starts_with(&canon_root) || !canon_file.is_file() {
-        return send_json(
+        let n = send_json(
             writer,
             403,
             &json!({"error": "access denied"}),
             is_head,
             close,
-        );
+        )?;
+        return Ok((Route::Other, 403, n));
     }
 
     let bytes = fs::read(&canon_file)?;
     let ct = static_content_type(&canon_file);
-    send_bytes(
+    let n = send_bytes(
         writer,
         200,
         ct,
@@ -1366,7 +1649,13 @@ fn serve_static_file(
         &[("Cache-Control", "no-cache")],
         is_head,
         close,
-    )
+    )?;
+    let route = if is_index {
+        Route::Index
+    } else {
+        Route::Static
+    };
+    Ok((route, 200, n))
 }
 
 fn static_content_type(path: &Path) -> &'static str {
@@ -1383,6 +1672,8 @@ fn static_content_type(path: &Path) -> &'static str {
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("wasm") => "application/wasm",
+        Some("ttf") => "font/ttf",
+        Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     }
 }
@@ -1481,18 +1772,20 @@ fn status_reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         204 => "No Content",
+        301 => "Moved Permanently",
         304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Payload Too Large",
         500 => "Internal Server Error",
         _ => "OK",
     }
 }
 
-fn send_empty_options(writer: &mut TcpStream, close: bool) -> io::Result<()> {
+fn send_empty_options(writer: &mut TcpStream, close: bool) -> io::Result<usize> {
     let conn = if close { "close" } else { "keep-alive" };
     let resp = format!(
         "HTTP/1.1 204 No Content\r\n\
@@ -1503,10 +1796,25 @@ fn send_empty_options(writer: &mut TcpStream, close: bool) -> io::Result<()> {
          Connection: {conn}\r\n\r\n"
     );
     writer.write_all(resp.as_bytes())?;
-    writer.flush()
+    writer.flush()?;
+    Ok(resp.len())
 }
 
-fn send_304(writer: &mut TcpStream, etag: &str, close: bool) -> io::Result<()> {
+fn send_301(writer: &mut TcpStream, location: &str, close: bool) -> io::Result<usize> {
+    let conn = if close { "close" } else { "keep-alive" };
+    let resp = format!(
+        "HTTP/1.1 301 Moved Permanently\r\n\
+         Access-Control-Allow-Origin: *\r\n\
+         Location: {location}\r\n\
+         Content-Length: 0\r\n\
+         Connection: {conn}\r\n\r\n"
+    );
+    writer.write_all(resp.as_bytes())?;
+    writer.flush()?;
+    Ok(resp.len())
+}
+
+fn send_304(writer: &mut TcpStream, etag: &str, close: bool) -> io::Result<usize> {
     let conn = if close { "close" } else { "keep-alive" };
     let resp = format!(
         "HTTP/1.1 304 Not Modified\r\n\
@@ -1517,7 +1825,8 @@ fn send_304(writer: &mut TcpStream, etag: &str, close: bool) -> io::Result<()> {
          Connection: {conn}\r\n\r\n"
     );
     writer.write_all(resp.as_bytes())?;
-    writer.flush()
+    writer.flush()?;
+    Ok(resp.len())
 }
 
 fn send_binary_tile(
@@ -1526,7 +1835,7 @@ fn send_binary_tile(
     etag: &str,
     is_head: bool,
     close: bool,
-) -> io::Result<()> {
+) -> io::Result<usize> {
     send_bytes(
         writer,
         200,
@@ -1544,7 +1853,7 @@ fn send_json(
     val: &Value,
     is_head: bool,
     close: bool,
-) -> io::Result<()> {
+) -> io::Result<usize> {
     let body = serde_json::to_vec(val).map_err(io::Error::other)?;
     send_bytes(
         writer,
@@ -1565,7 +1874,7 @@ fn send_bytes(
     extra_headers: &[(&str, &str)],
     is_head: bool,
     close: bool,
-) -> io::Result<()> {
+) -> io::Result<usize> {
     let conn = if close { "close" } else { "keep-alive" };
     let reason = status_reason(status);
     let mut hdr = format!(
@@ -1584,17 +1893,20 @@ fn send_bytes(
     }
     hdr.push_str("\r\n");
     writer.write_all(hdr.as_bytes())?;
-    if !is_head && !body.is_empty() {
+    let body_sent = if !is_head && !body.is_empty() {
         writer.write_all(body)?;
-    }
-    writer.flush()
+        body.len()
+    } else {
+        0
+    };
+    writer.flush()?;
+    Ok(hdr.len() + body_sent)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::biome::BiomeColor;
-    use std::io::Read;
 
     fn make_temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1717,6 +2029,8 @@ mod tests {
             cull_cfg: CaveCullConfig::default(),
             default_regions: vec!["r.-1.0".to_string()],
             live: LiveConfig::default(),
+            base_path: None,
+            read_only: false,
         };
         let state = ServerState::new(
             cfg,
@@ -1924,6 +2238,8 @@ mod tests {
                 cull_cfg: CaveCullConfig::default(),
                 default_regions: vec!["r.-1.0".to_string()],
                 live: LiveConfig::default(),
+                base_path: None,
+                read_only: false,
             };
             let state2 = ServerState::new(
                 cfg2,
@@ -2049,6 +2365,8 @@ mod tests {
             cull_cfg: CaveCullConfig::default(),
             default_regions: vec![],
             live: LiveConfig::default(),
+            base_path: None,
+            read_only: false,
         };
         let state = ServerState::new_lazy(
             cfg,
@@ -2097,5 +2415,304 @@ mod tests {
         srv.shutdown();
         let _ = fs::remove_dir_all(&web_dir);
         let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn test_base_path_read_only_capabilities_telemetry_and_metrics() {
+        let web_dir = make_temp_dir("bp_web");
+        fs::create_dir_all(web_dir.join("ui/fonts")).unwrap();
+        fs::write(web_dir.join("index.html"), "<html>preview</html>").unwrap();
+        fs::write(web_dir.join("ui/fonts/test.ttf"), b"TTF").unwrap();
+        fs::write(web_dir.join("ui/fonts/test.woff2"), b"WOFF2").unwrap();
+
+        let out_dir = make_temp_dir("bp_out");
+        let world_dir = make_temp_dir("bp_world");
+        fs::create_dir_all(world_dir.join("region")).unwrap();
+        fs::create_dir_all(world_dir.join("data")).unwrap();
+
+        // Fake bodies_index.json with 1 body so capabilities.bodies == true
+        fs::write(
+            out_dir.join(crate::bodies::BODIES_INDEX_FILENAME),
+            r#"[{"id":"ship1","kind":"sable","content_hash":"0123456789abcdef","min":[0,0,0],"max":[1,1,1],"pivot":[0,0,0],"pose":{"pos":[0,64,0],"quat":[0,0,0,1]}}]"#,
+        )
+        .unwrap();
+
+        let packed = PackedRegion {
+            kt1r: b"KT1rPREV".to_vec(),
+            kt1f: b"KT1fPREV".to_vec(),
+            kt1b: b"KT1bPREV".to_vec(),
+            metrics: PackMetrics {
+                rx: -1,
+                rz: 0,
+                pack_ms: 4.0,
+                kt1r_bytes: 8,
+                kt1f_bytes: 8,
+                kt1b_bytes: 8,
+                chunk_count: 1024,
+                non_empty_chunks: 10,
+                state_count: 5,
+                biome_count: 1,
+                copycat_override_count: 0,
+                culled_blocks: 10,
+                kept_blocks: 20,
+            },
+        };
+        save_packed_region(&out_dir, &packed).unwrap();
+        let stored = StoredRegion::from_packed(packed, 1, 1700000000000);
+
+        let cfg = ServerConfig {
+            bind: "127.0.0.1:0".to_string(),
+            web_dir: web_dir.clone(),
+            out_dir: Some(out_dir.clone()),
+            world_dir: Some(world_dir.clone()),
+            cull_cfg: CaveCullConfig::default(),
+            default_regions: vec!["r.-1.0".to_string()],
+            live: LiveConfig {
+                key: Some("live-key".to_string()),
+                bluemap: None,
+            },
+            base_path: Some("/preview/".to_string()),
+            read_only: true,
+        };
+        let state = ServerState::new(
+            cfg,
+            WorldConf::default(),
+            Arc::new(BiomeRegistry::load(None, None, None).unwrap()),
+            Arc::new(AssetStore::empty()),
+            vec![stored],
+        );
+        let srv = RunningServer::spawn(Arc::clone(&state)).unwrap();
+        let addr = srv.local_addr();
+
+        // 1. Exact /preview -> 301 /preview/ (query-preserving)
+        let (st, hdrs, _) = http_roundtrip(
+            addr,
+            "GET /preview HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(st, 301);
+        assert_eq!(hdrs.get("location").map(|s| s.as_str()), Some("/preview/"));
+
+        let (st, hdrs, _) = http_roundtrip(
+            addr,
+            "GET /preview?x=10&z=-20 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(st, 301);
+        assert_eq!(
+            hdrs.get("location").map(|s| s.as_str()),
+            Some("/preview/?x=10&z=-20")
+        );
+
+        // 2. /preview/ serves index + /preview/ui/fonts/*.{ttf,woff2} MIME types
+        let (st, _, body) = http_roundtrip(
+            addr,
+            "GET /preview/ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(st, 200);
+        assert!(String::from_utf8_lossy(&body).contains("preview"));
+
+        let (st, hdrs, _) = http_roundtrip(
+            addr,
+            "GET /preview/ui/fonts/test.ttf HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(st, 200);
+        assert_eq!(
+            hdrs.get("content-type").map(|s| s.as_str()),
+            Some("font/ttf")
+        );
+
+        let (st, hdrs, _) = http_roundtrip(
+            addr,
+            "GET /preview/ui/fonts/test.woff2 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(st, 200);
+        assert_eq!(
+            hdrs.get("content-type").map(|s| s.as_str()),
+            Some("font/woff2")
+        );
+
+        // 3. /preview/api/config includes capabilities + /preview/tiles/... works
+        let (st, _, body) = http_roundtrip(
+            addr,
+            "GET /preview/api/config HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(st, 200);
+        let cfg_json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(cfg_json["capabilities"]["claims"], false);
+        assert_eq!(cfg_json["capabilities"]["players"], false);
+        assert_eq!(cfg_json["capabilities"]["tracks"], false);
+        assert_eq!(cfg_json["capabilities"]["bodies"], true);
+        assert_eq!(cfg_json["capabilities"]["trains"], true);
+        assert_eq!(cfg_json["capabilities"]["repack"], false);
+
+        let (st, _, body) = http_roundtrip(
+            addr,
+            "GET /preview/tiles/-1.0.kt1r HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(st, 200);
+        assert_eq!(body, b"KT1rPREV");
+
+        // 4. --read-only rejects POST /api/repack and POST /preview/api/repack with 403
+        for target in ["/api/repack?rx=-1&rz=0", "/preview/api/repack?rx=-1&rz=0"] {
+            let req = format!(
+                "POST {target} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let (st, _, _) = http_roundtrip(addr, &req);
+            assert_eq!(st, 403, "expected 403 for {target}");
+        }
+
+        // 5. POST /preview/api/telemetry: 413 >4096, 400 invalid, 204 valid with zero Set-Cookie
+        let oversized = vec![b'a'; 4097];
+        let mut req413 = format!(
+            "POST /preview/api/telemetry HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            oversized.len()
+        )
+        .into_bytes();
+        req413.extend_from_slice(&oversized);
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream.write_all(&req413).unwrap();
+        stream.flush().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut status_line = String::new();
+        reader.read_line(&mut status_line).unwrap();
+        assert!(status_line.contains("413"));
+
+        let bad_json = b"{not json";
+        let req400 = format!(
+            "POST /preview/api/telemetry HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            bad_json.len(),
+            std::str::from_utf8(bad_json).unwrap()
+        );
+        let (st, _, _) = http_roundtrip(addr, &req400);
+        assert_eq!(st, 400);
+
+        let beacon = r#"{"v":1,"deviceClass":"desktop","browserFamily":"chrome","gpuVendor":"amd","fps":60.0,"frameTimeMs":16.6,"tileLoadMs":[14.2,18.5],"tileDecodeMs":[3.8,5.1],"vramBytes":42598400,"errors":{"webgl":0,"worker":0,"fetch":1}}"#;
+        let req204 = format!(
+            "POST /preview/api/telemetry HTTP/1.1\r\nHost: localhost\r\nUser-Agent: SecretCustomUA/1.0\r\nCookie: session=abc\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            beacon.len(),
+            beacon
+        );
+        let (st, hdrs, body) = http_roundtrip(addr, &req204);
+        assert_eq!(st, 204);
+        assert!(body.is_empty());
+        assert!(!hdrs.contains_key("set-cookie"));
+
+        // 6. GET /metrics (direct on :8080/metrics) returns Prometheus 0.0.4 exposition
+        let (st, hdrs, body) = http_roundtrip(
+            addr,
+            "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(st, 200);
+        assert_eq!(
+            hdrs.get("content-type").map(|s| s.as_str()),
+            Some("text/plain; version=0.0.4; charset=utf-8")
+        );
+        let prom = String::from_utf8_lossy(&body);
+        assert!(!prom.contains("SecretCustomUA"));
+        assert!(!prom.contains("session=abc"));
+        assert!(prom
+            .contains(r#"kryeit_mapper_http_requests_total{route="api_config",status="200"} 1"#));
+        assert!(prom.contains(
+            r#"kryeit_mapper_http_requests_total{route="api_telemetry",status="204"} 1"#
+        ));
+        assert!(prom.contains(r#"kryeit_mapper_tile_requests_total{kind="kt1r",outcome="hit"} 1"#));
+        assert!(prom.contains("kryeit_mapper_regions_indexed 1"));
+        assert!(prom.contains("kryeit_mapper_bodies_indexed 1"));
+        assert!(prom.contains(
+            r#"kryeit_mapper_client_beacons_total{device="desktop",browser="chrome",gpu="amd"} 1"#
+        ));
+        assert!(prom.contains(r#"kryeit_mapper_client_errors_total{type="fetch"} 1"#));
+
+        // 7. Existing GET /api/metrics JSON schema preserved
+        let (st, _, body) = http_roundtrip(
+            addr,
+            "GET /preview/api/metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(st, 200);
+        let metrics_json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(metrics_json["regionCount"], 1);
+        assert!(metrics_json["regions"].is_array());
+
+        srv.shutdown();
+        let _ = fs::remove_dir_all(&web_dir);
+        let _ = fs::remove_dir_all(&out_dir);
+        let _ = fs::remove_dir_all(&world_dir);
+    }
+
+    #[test]
+    fn test_sse_disconnect_cleans_up_active_gauge_promptly() {
+        let web_dir = make_temp_dir("sse_cleanup_web");
+        fs::write(web_dir.join("index.html"), "<html>ok</html>").unwrap();
+
+        let cfg = ServerConfig {
+            bind: "127.0.0.1:0".to_string(),
+            web_dir: web_dir.clone(),
+            out_dir: None,
+            world_dir: None,
+            cull_cfg: CaveCullConfig::default(),
+            default_regions: vec![],
+            live: LiveConfig::default(),
+            base_path: None,
+            read_only: false,
+        };
+        let state = ServerState::new(
+            cfg,
+            WorldConf::default(),
+            Arc::new(BiomeRegistry::load(None, None, None).unwrap()),
+            Arc::new(AssetStore::empty()),
+            vec![],
+        );
+        let srv = RunningServer::spawn(Arc::clone(&state)).unwrap();
+        let addr = srv.local_addr();
+
+        let mut sse = TcpStream::connect(addr).unwrap();
+        sse.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        sse.write_all(b"GET /api/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut reader = BufReader::new(sse);
+        let mut hdrs = String::new();
+        let mut line = String::new();
+        while !hdrs.contains("\r\n\r\n") && !hdrs.contains("\n\n") {
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            hdrs.push_str(&line);
+        }
+        assert!(hdrs.contains("200 OK"));
+        assert!(hdrs.to_ascii_lowercase().contains("connection: close"));
+
+        let mut hello = String::new();
+        while !hello.ends_with("\n\n") {
+            line.clear();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            hello.push_str(&line);
+        }
+        assert!(hello.contains("event: hello"));
+        assert_eq!(state.telemetry.sse_active(), 1);
+
+        // Drop the SSE client connection and verify active gauge returns to 0 within ~2-3s
+        drop(reader);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if state.telemetry.sse_active() == 0 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            state.telemetry.sse_active(),
+            0,
+            "SSE active connection gauge did not drop to 0 promptly after client close"
+        );
+
+        let (st, _, metrics_body) = http_roundtrip(
+            addr,
+            "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(st, 200);
+        let prom = String::from_utf8_lossy(&metrics_body);
+        assert!(prom.contains("kryeit_mapper_sse_connections_active 0"));
+
+        srv.shutdown();
+        let _ = fs::remove_dir_all(&web_dir);
     }
 }

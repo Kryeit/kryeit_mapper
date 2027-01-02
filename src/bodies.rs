@@ -430,6 +430,14 @@ pub fn bodies_json(out_dir: &Path) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::json!([]))
 }
 
+/// Number of indexed dynamic bodies in `bodies_index.json` (0 if missing/invalid).
+pub fn bodies_count(out_dir: &Path) -> usize {
+    bodies_json(out_dir)
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

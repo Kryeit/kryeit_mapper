@@ -9,4 +9,5 @@ pub mod markers;
 pub mod nbt;
 pub mod packer;
 pub mod server;
+pub mod telemetry;
 pub mod tracks;

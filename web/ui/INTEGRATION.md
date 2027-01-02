@@ -6,17 +6,17 @@ zero build step.
 
 ## 1. `web/index.html`
 
-Include the BlueMap UI stylesheet alongside (or replacing) `/style.css` and keep
+Include the BlueMap UI stylesheet alongside (or replacing) `./style.css` and keep
 only the fullscreen `#cv` canvas in the body (remove legacy `.topbar`, `.hud-left`,
 `.hud-right`, `.hud-bottom`, and `#markers-layer` markup):
 
 ```html
 <head>
-  <link rel="stylesheet" href="/ui/bluemap-ui.css">
+  <link rel="stylesheet" href="./ui/bluemap-ui.css">
 </head>
 <body style="margin:0;overflow:hidden;background:#0c0c0d;">
   <canvas id="cv" tabindex="0" style="position:fixed;inset:0;width:100%;height:100%;display:block;" aria-label="3D Overworld terrain map"></canvas>
-  <script type="module" src="/main.js"></script>
+  <script type="module" src="./main.js"></script>
 </body>
 ```
 
@@ -26,8 +26,8 @@ Create a `SpectrumEngineAdapter` wrapping `TerrainRenderer` and call
 `createKryeitMapUI({ engine })`:
 
 ```js
-import { TerrainRenderer } from '/webgl-renderer.js';
-import { SpectrumEngineAdapter, createKryeitMapUI } from '/ui/index.js';
+import { TerrainRenderer } from './webgl-renderer.js';
+import { SpectrumEngineAdapter, createKryeitMapUI } from './ui/index.js';
 
 const adapter = new SpectrumEngineAdapter({ renderer: this.renderer, app: this, canvas: this.canvas });
 this.ui = createKryeitMapUI({

@@ -167,6 +167,14 @@ export const SpectrumPipelineExtension = {
         repackBtn.className = 'bm-action-btn primary';
         repackBtn.style.flex = '1';
         repackBtn.textContent = 'Repack Region';
+        const syncRepackCapability = () => {
+          const caps = ctx.engine.getCapabilities?.();
+          const canRepack = !caps || caps.repack !== false;
+          repackBtn.hidden = !canRepack;
+          repackBtn.disabled = !canRepack;
+          repackBtn.style.display = canRepack ? '' : 'none';
+        };
+        syncRepackCapability();
         repackBtn.addEventListener('click', async () => {
           repackBtn.disabled = true;
           repackBtn.textContent = 'Repacking...';
@@ -267,9 +275,11 @@ export const SpectrumPipelineExtension = {
         renderRegions();
         const unsubRegions = ctx.onEngine('regions', renderRegions);
         const unsubMetrics = ctx.onEngine('metrics', updateSummary);
+        const unsubConfig = ctx.onEngine('config', syncRepackCapability);
         return () => {
           unsubRegions();
           unsubMetrics();
+          unsubConfig();
         };
       },
     });

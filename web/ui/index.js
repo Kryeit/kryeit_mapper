@@ -142,6 +142,18 @@ export function createKryeitMapUI({
     engineKey: 'showMarkers',
   });
 
+  host.registerSetting('experimental', {
+    id: 'trainsAndAeronautics',
+    sectionTitle: 'Experimental',
+    sectionOrder: 25,
+    order: 10,
+    label: 'Trains & Aeronautics (Beta)',
+    type: 'toggle',
+    defaultValue: true,
+    persist: true,
+    engineKey: 'trainsAndAeronautics',
+  });
+
   host.registerSetting('lighting', {
     id: 'sunlight',
     sectionTitle: i18n.t('lighting.title'),

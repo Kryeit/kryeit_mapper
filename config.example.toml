@@ -26,6 +26,9 @@ cave_detection_ocean_floor = -5
 [server]
 bind = "127.0.0.1:8080"
 web_dir = "./web"
+# Optional subpath prefix and read-only mode (also via CLI --base-path / --read-only or env):
+#   KRYEIT_MAPPER_BASE_PATH  e.g. "/preview"
+#   KRYEIT_MAPPER_READ_ONLY  "true" to disable POST /api/repack (403 Forbidden)
 
 # Claims, players and live trains are set with environment variables, so the key stays out of files:
 #   KRYEIT_MAPPER_BLUEMAP_LIVE  BlueMap's live marker folder or http:// address (claims, posts, border, players)

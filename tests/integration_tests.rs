@@ -794,6 +794,8 @@ fn integration_markers_and_http_sse_end_to_end_contract() {
         cull_cfg: CaveCullConfig::default(),
         default_regions: vec!["r.-1.0".to_string(), "r.0.0".to_string()],
         live: Default::default(),
+        base_path: None,
+        read_only: false,
     };
     let state = ServerState::new(cfg, world_conf, biomes, assets, regions);
     let server = RunningServer::spawn(Arc::clone(&state)).expect("spawn HTTP server");
@@ -993,6 +995,8 @@ fn integration_markers_and_http_sse_end_to_end_contract() {
         cull_cfg: CaveCullConfig::default(),
         default_regions: vec![],
         live: Default::default(),
+        base_path: None,
+        read_only: false,
     };
     let lazy_state = ServerState::new_lazy(
         lazy_cfg,
@@ -1012,4 +1016,133 @@ fn integration_markers_and_http_sse_end_to_end_contract() {
     assert_eq!(st, 200);
     assert_eq!(&body[0..4], b"KT1b");
     lazy_srv.shutdown();
+}
+
+#[test]
+fn integration_preview_subpath_readonly_telemetry_and_prometheus_metrics() {
+    let out_dir = TempDirGuard::new("preview_it_out");
+    let packed = PackedRegion {
+        kt1r: b"KT1rDATA".to_vec(),
+        kt1f: b"KT1fDATA".to_vec(),
+        kt1b: b"KT1bDATA".to_vec(),
+        metrics: kryeit_mapper::packer::PackMetrics {
+            rx: 0,
+            rz: 0,
+            pack_ms: 2.5,
+            kt1r_bytes: 8,
+            kt1f_bytes: 8,
+            kt1b_bytes: 8,
+            chunk_count: 1024,
+            non_empty_chunks: 10,
+            state_count: 3,
+            biome_count: 1,
+            copycat_override_count: 0,
+            culled_blocks: 5,
+            kept_blocks: 10,
+        },
+    };
+    save_packed_region(out_dir.path(), &packed).unwrap();
+    let catalog = load_region_catalog(out_dir.path()).unwrap();
+    save_regions_index(out_dir.path(), &catalog).unwrap();
+
+    let cfg = ServerConfig {
+        bind: "127.0.0.1:0".to_string(),
+        web_dir: web_dir(),
+        out_dir: Some(out_dir.path().to_path_buf()),
+        world_dir: None,
+        cull_cfg: CaveCullConfig::default(),
+        default_regions: vec!["r.0.0".to_string()],
+        live: Default::default(),
+        base_path: Some("/preview".to_string()),
+        read_only: true,
+    };
+    let state = ServerState::new_lazy(
+        cfg,
+        WorldConf::default(),
+        Arc::new(BiomeRegistry::load(None, None, None).unwrap()),
+        Arc::new(AssetStore::empty()),
+        catalog,
+        DEFAULT_TILE_CACHE_BYTES,
+    );
+    let srv = RunningServer::spawn(Arc::clone(&state)).unwrap();
+    let addr = srv.local_addr();
+
+    // Query-preserving 301 on /preview
+    let (st, hdrs, _) = http_request(addr, "GET", "/preview?preview=1&tour=start", &[], &[]);
+    assert_eq!(st, 301);
+    assert_eq!(
+        hdrs.get("location").map(|s| s.as_str()),
+        Some("/preview/?preview=1&tour=start")
+    );
+
+    // Real web/index.html & font under /preview/
+    let (st, _, idx_body) = http_request(addr, "GET", "/preview/", &[], &[]);
+    assert_eq!(st, 200);
+    assert!(String::from_utf8_lossy(&idx_body).contains("Kryeit"));
+
+    // Config capabilities
+    let (st, _, cfg_body) = http_request(addr, "GET", "/preview/api/config", &[], &[]);
+    assert_eq!(st, 200);
+    let cfg_json: Value = serde_json::from_slice(&cfg_body).unwrap();
+    assert_eq!(cfg_json["capabilities"]["repack"], false);
+    assert_eq!(cfg_json["capabilities"]["claims"], false);
+
+    // Read-only repack rejection
+    let (st, _, _) = http_request(addr, "POST", "/preview/api/repack?rx=0&rz=0", &[], &[]);
+    assert_eq!(st, 403);
+
+    // Tile miss -> hit -> 304 flow
+    let (st, hdrs, kt1r) = http_request(addr, "GET", "/preview/tiles/0.0.kt1r", &[], &[]);
+    assert_eq!(st, 200);
+    assert_eq!(kt1r, b"KT1rDATA");
+    let etag = hdrs.get("etag").unwrap().clone();
+    let (st, _, _) = http_request(
+        addr,
+        "GET",
+        "/preview/tiles/0.0.kt1r",
+        &[("If-None-Match", &etag)],
+        &[],
+    );
+    assert_eq!(st, 304);
+
+    // Telemetry beacon validation & Prometheus /metrics
+    let big_body = vec![b'x'; 4097];
+    let (st, _, _) = http_request(
+        addr,
+        "POST",
+        "/preview/api/telemetry",
+        &[("Content-Type", "application/json")],
+        &big_body,
+    );
+    assert_eq!(st, 413);
+
+    let beacon = br#"{"v":1,"deviceClass":"tablet","browserFamily":"safari","gpuVendor":"apple","fps":58.5,"frameTimeMs":17.1,"tileLoadMs":[22.0],"tileDecodeMs":[4.0],"vramBytes":67108864,"errors":{"webgl":0,"worker":0,"fetch":0}}"#;
+    let (st, hdrs, _) = http_request(
+        addr,
+        "POST",
+        "/preview/api/telemetry",
+        &[("Content-Type", "application/json")],
+        beacon,
+    );
+    assert_eq!(st, 204);
+    assert!(!hdrs.contains_key("set-cookie"));
+
+    let (st, hdrs, metrics_body) = http_request(addr, "GET", "/metrics", &[], &[]);
+    assert_eq!(st, 200);
+    assert_eq!(
+        hdrs.get("content-type").map(|s| s.as_str()),
+        Some("text/plain; version=0.0.4; charset=utf-8")
+    );
+    let prom = String::from_utf8_lossy(&metrics_body);
+    assert!(prom.contains(r#"kryeit_mapper_tile_requests_total{kind="kt1r",outcome="miss"} 1"#));
+    assert!(
+        prom.contains(r#"kryeit_mapper_tile_requests_total{kind="kt1r",outcome="not_modified"} 1"#)
+    );
+    assert!(prom.contains(
+        r#"kryeit_mapper_client_beacons_total{device="tablet",browser="safari",gpu="apple"} 1"#
+    ));
+    assert!(prom.contains("kryeit_mapper_tile_cache_entries 1"));
+    assert!(prom.contains("kryeit_mapper_regions_indexed 1"));
+
+    srv.shutdown();
 }

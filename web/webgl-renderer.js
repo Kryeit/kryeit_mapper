@@ -5,6 +5,8 @@
    off-main-thread asset/terrain worker pool via MessageChannel, and atomic GPU
    buffer swaps on SSE region_updated events. */
 
+import { BASE_URL, appUrl } from './base-url.js';
+
 const VS = `#version 300 es
 precision highp float;
 precision highp int;
@@ -345,7 +347,10 @@ export class TerrainRenderer {
     this.connectedTextures = true;
     this.maxLoadedRough = 196;
     this.bodies = [];
+    this.bodiesEnabled = true;
     this.bodyMeshes = new Map(); // content hash -> mesh, shared by equal ships
+    this.farBytes = 0;
+    this.errorCounts = { webgl: 0, worker: 0, fetch: 0 };
 
     let why = '';
     const note = e => { why = e.statusMessage || why; };
@@ -355,11 +360,15 @@ export class TerrainRenderer {
       canvas.getContext('webgl2', { ...want, powerPreference: 'high-performance' }) ||
       canvas.getContext('webgl2', want);
     canvas.removeEventListener('webglcontextcreationerror', note);
-    if (!gl) throw Object.assign(Error(why || 'WebGL2 unavailable'), { noWebGL: true });
+    if (!gl) {
+      this.errorCounts.webgl++;
+      throw Object.assign(Error(why || 'WebGL2 unavailable'), { noWebGL: true });
+    }
 
     canvas.addEventListener('webglcontextlost', e => {
       e.preventDefault();
       this.dead = true;
+      this.errorCounts.webgl++;
       if (opts.onStatus) opts.onStatus({ lost: true });
     });
 
@@ -429,6 +438,13 @@ export class TerrainRenderer {
       }
     }
     return any;
+  }
+  setBodiesEnabled(on) {
+    const next = !!on;
+    if (this.bodiesEnabled === next) return;
+    this.bodiesEnabled = next;
+    this.touch();
+    if (next) this.pump();
   }
   setSky(rgb) { if (Array.isArray(rgb) && rgb.length === 3) { this.sky = rgb; this.touch(); } }
   setLines(on) { this.lines = !!on; this.touch(); }
@@ -575,7 +591,10 @@ export class TerrainRenderer {
 
   initAssetWorker() {
     const gl = this.gl;
-    const aw = this.assetWorker = new Worker('/workers/asset-worker.js');
+    const aw = this.assetWorker = new Worker(appUrl('workers/asset-worker.js'));
+    aw.onerror = () => {
+      this.errorCounts.worker++;
+    };
     aw.onmessage = e => {
       const m = e.data;
       if (m.ready) {
@@ -609,7 +628,7 @@ export class TerrainRenderer {
       }
       this.touch();
     };
-    aw.postMessage({ init: true, maxLayers: this.layers });
+    aw.postMessage({ init: true, maxLayers: this.layers, baseUrl: BASE_URL });
   }
 
   size() {
@@ -642,17 +661,18 @@ export class TerrainRenderer {
     const gen = this.gen;
     const n = clamp((navigator.hardwareConcurrency || 4) - 2, 1, 6);
     for (let i = 0; i < n; i++) {
-      const w = new Worker('/workers/terrain-worker.js');
+      const w = new Worker(appUrl('workers/terrain-worker.js'));
       w.jobs = new Map();
       w.held = [];
       w.near = i < Math.ceil(n / 2);
       Object.defineProperty(w, 'idle', { get: () => !w.jobs.size });
       const ch = new MessageChannel();
       this.assetWorker.postMessage({ port: ch.port1 }, [ch.port1]);
-      w.postMessage({ port: ch.port2 }, [ch.port2]);
+      w.postMessage({ port: ch.port2, baseUrl: BASE_URL }, [ch.port2]);
       w.onmessage = e => { if (gen === this.gen) this.onWorkerDone(w, e.data); };
       w.onerror = () => {
         if (gen === this.gen) {
+          this.errorCounts.worker++;
           for (const id of [...w.jobs.keys()]) this.onWorkerDone(w, { id, error: 'worker crash' });
         }
       };
@@ -711,8 +731,13 @@ export class TerrainRenderer {
     g.busy = false;
     if (m.error) {
       g.failed = true;
+      if (/HTTP \d+|fetch/i.test(m.error)) this.errorCounts.fetch++;
+      else this.errorCounts.worker++;
       console.warn('[Renderer] Ship not loaded:', m.error);
       return;
+    }
+    if (this.opt.onTelemetrySample) {
+      this.opt.onTelemetrySample({ op: 'body', loadMs: m.loadMs, decodeMs: m.decodeMs });
     }
     const old = g.pieces;
     g.pieces = m.pieces.map(({ x, z, piece }) => ({ x, z, p: this.uploadPiece(piece, 0, 0) }));
@@ -772,6 +797,7 @@ export class TerrainRenderer {
     this.loadedRegions.clear();
     this.want = [];
     this.detail = 0;
+    this.farBytes = 0;
     this.scan = null;
     this.stat = null;
     this.touch();
@@ -878,7 +904,10 @@ export class TerrainRenderer {
   evictRegion(r) {
     if (!r) return;
     if (r.far) {
-      for (const l in r.far) this.dropPiece(r.far[l]);
+      for (const l in r.far) {
+        this.farBytes = Math.max(0, this.farBytes - (r.far[l].size || 0));
+        this.dropPiece(r.far[l]);
+      }
       r.far = null;
     }
     if (r.cells) {
@@ -1032,11 +1061,17 @@ export class TerrainRenderer {
     r.pendingRough = false;
 
     if (m.error) {
+      if (/HTTP \d+|fetch/i.test(m.error)) this.errorCounts.fetch++;
+      else this.errorCounts.worker++;
       if (!o) { r.gone = true; if (s) s.failed++; }
       this.touch();
       this.emitStatus();
       this.pump();
       return;
+    }
+
+    if (this.opt.onTelemetrySample) {
+      this.opt.onTelemetrySample({ op: m.op, loadMs: m.loadMs, decodeMs: m.decodeMs });
     }
 
     // Discard superseded results if a newer SSE version arrived while in flight
@@ -1062,14 +1097,20 @@ export class TerrainRenderer {
       let lo = 1e9, hi = -1e9;
       const oldFar = r.far;
       const nextFar = {};
+      let addedFar = 0;
       for (const l in m.levels) {
         const p = nextFar[l] = this.uploadPiece(m.levels[l], +l, version);
+        addedFar += p.size || 0;
         if (p.buf) { lo = Math.min(lo, p.lo); hi = Math.max(hi, p.hi); }
       }
       // Atomic swap on far buffers
       r.far = nextFar;
+      this.farBytes += addedFar;
       if (oldFar) {
-        for (const l in oldFar) this.dropPiece(oldFar[l]);
+        for (const l in oldFar) {
+          this.farBytes = Math.max(0, this.farBytes - (oldFar[l].size || 0));
+          this.dropPiece(oldFar[l]);
+        }
       }
       if (!r.counted && s) {
         r.counted = true;
@@ -1159,8 +1200,10 @@ export class TerrainRenderer {
     const t = Math.tan(((map ? this.fov * 0.5 : 35) * Math.PI) / 180);
     let near = (p[1] - (this.maxHi || 256)) * 0.55;
     // Ships can fly above everything else.
-    for (const b of this.bodies) {
-      near = Math.min(near, (Math.hypot(b.mid[0] - p[0], b.mid[1] - p[1], b.mid[2] - p[2]) - b.radius) * 0.55);
+    if (this.bodiesEnabled) {
+      for (const b of this.bodies) {
+        near = Math.min(near, (Math.hypot(b.mid[0] - p[0], b.mid[1] - p[1], b.mid[2] - p[2]) - b.radius) * 0.55);
+      }
     }
     near = Math.max(0.15, near);
     const far = Math.max(4000, (map ? c.dist * 6 : 0) + 45000);
@@ -1995,7 +2038,7 @@ export class TerrainRenderer {
     this.want = this.detail < q.mb * 1e6 ? want : [];
     show.sort((a, b) => a.d - b.d);
 
-    const ships = this.bodies.length ? this.pickBodies(v, seen, focal, now) : [];
+    const ships = (this.bodiesEnabled && this.bodies.length) ? this.pickBodies(v, seen, focal, now) : [];
     const fog = [...this.sky, this.cam.mode === 'fly' ? 1 / 9000 : 0];
     const M = this.pMain, B = this.pBody;
     gl.activeTexture(gl.TEXTURE0);
@@ -2201,7 +2244,10 @@ export class TerrainRenderer {
       for (const [, r] of farEvict) {
         if (this.loadedRegions.size <= targetCount) break;
         if (r.far) {
-          for (const l in r.far) this.dropPiece(r.far[l]);
+          for (const l in r.far) {
+            this.farBytes = Math.max(0, this.farBytes - (r.far[l].size || 0));
+            this.dropPiece(r.far[l]);
+          }
           r.far = null;
         }
         if (r.cells) {
@@ -2257,6 +2303,14 @@ export class TerrainRenderer {
     return n;
   }
 
+  getVramBytes() {
+    let bodyBytes = 0;
+    for (const g of this.bodyMeshes.values()) bodyBytes += g.size || 0;
+    const texArrayBytes = 1365 * 4 * (this.layers || 0);
+    const fboBytes = (this.fw || 0) * (this.fh || 0) * 8;
+    return Math.max(0, Math.round((this.detail || 0) + (this.farBytes || 0) + bodyBytes + texArrayBytes + fboBytes));
+  }
+
   getStats() {
     return {
       workerCount: this.workers.length,
@@ -2269,6 +2323,11 @@ export class TerrainRenderer {
       drawCalls: this.info.calls,
       levels: this.info.levels,
       waitingCells: this.info.waiting,
+      bodiesTotal: this.bodies.length,
+      bodiesEnabled: this.bodiesEnabled,
+      bodiesRendered: this.info.bodies || 0,
+      vramBytes: this.getVramBytes(),
+      errorCounts: { ...this.errorCounts },
       fps: this.fps,
       lastFrameMs: Number(this.lastFrameMs.toFixed(2)),
       assetStats: { ...this.assetStats },

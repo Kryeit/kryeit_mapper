@@ -4,6 +4,7 @@
    names and posts are normal marker sets, so they have their switches on the Markers page.
    Everything comes from `/api/claims`, `/api/tracks`, `/api/trains` and `/api/players`; what the server doesn't have stays away. */
 
+import { appUrl } from '../../../base-url.js';
 import { Claims, KINDS } from './claims.js';
 import { Signals } from './signals.js';
 import { Tracks } from './tracks.js';
@@ -88,6 +89,9 @@ class Live {
     this.map = renderer;
     // what the drawing classes share: which kinds are shown, what is selected
     this.on = { regen: false };
+    this.experimentalEnabled = true;
+    this._caps = null;
+    this._loadingTrains = false;
     this.sel = null;
     this.posts = [];
     this.stations = [];
@@ -99,8 +103,28 @@ class Live {
     this.claims = new Claims(this.map, this);
     this.tracks = new Tracks(this.map);
     this.signals = new Signals(this.map, this);
-    this.trains = new Trains(this.map, this, () => json('/api/trains'));
+    this.trains = new Trains(this.map, this, () => json(appUrl('api/trains')));
     this.trains.open(DIM);
+  }
+
+  setExperimentalEnabled(on) {
+    const next = !!on;
+    if (this.experimentalEnabled === next) return;
+    this.experimentalEnabled = next;
+    if (!next) {
+      if (this.sel && (this.sel.k === 'trains' || this.sel.k === 'signals' || this.sel.k === 'stations')) {
+        this.select(null);
+      }
+      this.follow = null;
+    } else if (!this.dead && this._caps?.trains !== false) {
+      if (!this.hasTrains && !this._loadingTrains) {
+        this.loadTrains();
+      } else if (this.hasTrains) {
+        this.trains.next = Math.min(this.trains.next || 0, performance.now());
+      }
+    }
+    this.changed();
+    this.map.touch();
   }
 
   /* ── what the drawing classes call ── */
@@ -113,10 +137,11 @@ class Live {
 
   /* ── overlay of the renderer ── */
   tick(t) {
-    if (this.hasTrains) this.trains.poll(t, document.hidden);
+    if (!this.experimentalEnabled) return false;
+    if (this.hasTrains && this.on.trains) this.trains.poll(t, document.hidden);
     const T = this.trains.time(t);
-    const a = T && this.signals.tick(T),
-      b = this.trains.tick(t);
+    const a = T && this.on.signals && this.signals.tick(T),
+      b = this.on.trains && this.trains.tick(t);
     const f = this.follow;
     if (f && b) {
       const c = this.map.cam,
@@ -130,31 +155,51 @@ class Live {
     return a || b;
   }
   scene(v, fog) {
-    if (this.on.tracks) this.tracks.near(v, fog);
+    if (this.experimentalEnabled && this.on.tracks) this.tracks.near(v, fog);
   }
   paint(v) {
-    if (this.on.tracks) this.tracks.lines(v);
+    if (this.experimentalEnabled && this.on.tracks) this.tracks.lines(v);
     this.claims.paint(v);
-    if (this.on.signals) this.signals.paint(v);
-    if (this.on.trains) this.trains.paint(v);
+    if (this.experimentalEnabled && this.on.signals) this.signals.paint(v);
+    if (this.experimentalEnabled && this.on.trains) this.trains.paint(v);
   }
 
   /* ── data ── */
-  async load() {
-    await Promise.all([
-      this.every(CLAIMS_EVERY, () => this.loadClaims()),
-      this.every(PLAYERS_EVERY, () => this.loadPlayers()),
-      json(`/api/tracks?d=${DIM}`)
-        .then(j => this.setTracks(Tracks.read(j)))
-        .catch(e => this.missing(e)),
-    ]);
-    // signals and trains come in one answer. A server without the trains mod says 404 and isn't asked again
-    await json('/api/trains')
-      .then(j => {
-        this.hasTrains = true;
-        this.trains.take(j, performance.now());
-      })
-      .catch(e => this.missing(e));
+  async load(caps = null) {
+    this._caps = caps;
+    const allowClaims = !caps || caps.claims !== false;
+    const allowPlayers = !caps || caps.players !== false;
+    const allowTracks = !caps || caps.tracks !== false;
+    const allowTrains = !caps || caps.trains !== false;
+
+    const tasks = [];
+    if (allowClaims) tasks.push(this.every(CLAIMS_EVERY, () => this.loadClaims()));
+    if (allowPlayers) tasks.push(this.every(PLAYERS_EVERY, () => this.loadPlayers()));
+    if (allowTracks) {
+      tasks.push(
+        json(appUrl(`api/tracks?d=${DIM}`))
+          .then(j => this.setTracks(Tracks.read(j)))
+          .catch(e => this.missing(e)),
+      );
+    }
+    await Promise.all(tasks);
+    if (allowTrains && this.experimentalEnabled) {
+      await this.loadTrains();
+    }
+  }
+  async loadTrains() {
+    if (this._loadingTrains || this.dead) return;
+    this._loadingTrains = true;
+    try {
+      // signals and trains come in one answer. A server without the trains mod says 404 and isn't asked again
+      const j = await json(appUrl('api/trains'));
+      this.hasTrains = true;
+      this.trains.take(j, performance.now());
+    } catch (e) {
+      this.missing(e);
+    } finally {
+      this._loadingTrains = false;
+    }
   }
   missing(e) {
     if (e.status !== 404) console.info('[live]', e.message);
@@ -176,7 +221,7 @@ class Live {
     await go();
   }
   async loadClaims() {
-    const j = await json('/api/claims');
+    const j = await json(appUrl('api/claims'));
     this.claims.set(j.areas || []);
     this.posts = (j.posts || []).map(p => ({
       ...p,
@@ -192,7 +237,7 @@ class Live {
     this.changed();
   }
   async loadPlayers() {
-    const j = await json('/api/players');
+    const j = await json(appUrl('api/players'));
     this.ctx.engine.setPlayers(
       (j.players || []).filter(p => !p.foreign && p.position).map(p => ({ id: p.uuid, name: p.name, ...p.position })),
     );
@@ -217,8 +262,8 @@ class Live {
     };
     return [
       set('posts', 'Teleposts', this.posts),
-      set('stations', 'Train stations', this.on.tracks ? this.stations : []),
-      set('trains', 'Trains', this.on.trains ? this.trains.here() : []),
+      set('stations', 'Train stations', (this.experimentalEnabled && this.on.tracks) ? this.stations : []),
+      set('trains', 'Trains', (this.experimentalEnabled && this.on.trains) ? this.trains.here() : []),
     ];
   }
   marker(x) {
@@ -269,7 +314,7 @@ class Live {
 
   /** a click on the map itself: a signal first, then the claims on that ground */
   click(x, y) {
-    const s = this.on.signals && this.signals.hit(x, y);
+    const s = this.experimentalEnabled && this.on.signals && this.signals.hit(x, y);
     if (s) return this.open(s);
     const p = this.claims.n && this.map.pick(x, y),
       here = p ? this.claims.under(p) : [];
@@ -299,6 +344,8 @@ export const SpectrumLiveExtension = {
     const renderer = ctx.engine.renderer;
     if (!renderer?.overlays) return; // the mock engine of the UI tests draws nothing
     const live = new Live(ctx, renderer);
+    live.setExperimentalEnabled(ctx.getSetting('experimental', 'trainsAndAeronautics') !== false);
+    this.setExperimentalEnabled = on => live.setExperimentalEnabled(on);
 
     const toggle = (id, label, value) => {
       ctx.registerSetting('live', {
@@ -307,13 +354,17 @@ export const SpectrumLiveExtension = {
         type: 'toggle',
         defaultValue: value,
         sectionTitle: 'Claims & Trains',
-        sectionOrder: 30,
+        sectionOrder: 26,
       });
       live.on[id] = ctx.getSetting('live', id) !== false;
     };
     for (const k in KINDS) toggle(k, KINDS[k].name, k !== 'regen');
     for (const k in LAYERS) toggle(k, LAYERS[k], true);
     ctx.on('settings:changed', ({ fullKey, value }) => {
+      if (fullKey === 'experimental.trainsAndAeronautics') {
+        live.setExperimentalEnabled(!!value);
+        return;
+      }
       const [section, id] = String(fullKey).split('.');
       if (section !== 'live') return;
       live.on[id] = !!value;
@@ -363,7 +414,23 @@ export const SpectrumLiveExtension = {
     cv.addEventListener('pointerup', release);
 
     renderer.overlays.push(live);
-    live.load();
+    let loaded = false;
+    const startWithCaps = caps => {
+      if (loaded || live.dead) return;
+      loaded = true;
+      live.load(caps);
+    };
+    const initialCaps = ctx.engine.getCapabilities?.();
+    if (initialCaps !== null && initialCaps !== undefined) {
+      startWithCaps(initialCaps);
+    } else if (typeof ctx.engine.getCapabilities !== 'function') {
+      startWithCaps(null);
+    } else {
+      const unsubCfg = ctx.onEngine('config', cfg => {
+        unsubCfg();
+        startWithCaps(cfg?.capabilities || {});
+      });
+    }
     this.teardown = () => {
       cv.removeEventListener('pointerdown', press);
       cv.removeEventListener('pointerup', release);

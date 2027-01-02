@@ -1201,6 +1201,9 @@
 
   /* ── Worker Loop ── */
   if (typeof WorkerGlobalScope !== 'undefined' && G instanceof WorkerGlobalScope) {
+    let BASE = typeof self !== 'undefined' && self.location
+      ? new URL('../', self.location.href).href
+      : '/';
     let port = null, lastReq = 0, line = Promise.resolve();
     const pendingAssetReqs = new Map();
     askAssetWorker = keys => new Promise(resolve => {
@@ -1218,10 +1221,13 @@
         if (m.drop) { held.clear(); return; }
         const vq = m.version !== undefined ? `?v=${m.version}` : '';
         if (m.op === 'rough') {
+          const tFetch0 = performance.now();
           const [kt1fBuf, kt1bBuf] = await Promise.all([
-            fetchBinary(`/tiles/${m.rx}.${m.rz}.kt1f${vq}`),
-            fetchBinary(`/biomes/${m.rx}.${m.rz}.kt1b${vq}`),
+            fetchBinary(`${BASE}tiles/${m.rx}.${m.rz}.kt1f${vq}`),
+            fetchBinary(`${BASE}biomes/${m.rx}.${m.rz}.kt1b${vq}`),
           ]);
+          const loadMs = performance.now() - tFetch0;
+          const tDecode0 = performance.now();
           const R = await openKtRegion(kt1fBuf, kt1bBuf, m.cut || 0);
           const levels = {};
           const transfers = [];
@@ -1232,8 +1238,9 @@
             levels[L] = piece;
             transfers.push(piece.q.buffer, piece.tint.buffer);
           }
+          const decodeMs = performance.now() - tDecode0;
           G.postMessage(
-            { id: m.id, op: 'rough', rx: m.rx, rz: m.rz, version: m.version, levels, chunks: R.chunks, bad: R.bad, finds: R.finds, ms: performance.now() - t0 },
+            { id: m.id, op: 'rough', rx: m.rx, rz: m.rz, version: m.version, levels, chunks: R.chunks, bad: R.bad, finds: R.finds, loadMs, decodeMs, ms: performance.now() - t0 },
             transfers,
           );
           return;
@@ -1242,28 +1249,41 @@
           const heldKey = `${m.rx},${m.rz}@${m.version || 0}`;
           let R = held.get(heldKey);
           held.delete(heldKey);
+          let loadMs = null;
           if (!R) {
             if (held.size >= KEEP) held.delete(held.keys().next().value);
+            const tFetch0 = performance.now();
             R = Promise.all([
-              fetchBinary(`/tiles/${m.rx}.${m.rz}.kt1r${vq}`),
-              fetchBinary(`/biomes/${m.rx}.${m.rz}.kt1b${vq}`),
-            ]).then(([kt1rBuf, kt1bBuf]) => openKtRegion(kt1rBuf, kt1bBuf, m.cut || 0));
+              fetchBinary(`${BASE}tiles/${m.rx}.${m.rz}.kt1r${vq}`),
+              fetchBinary(`${BASE}biomes/${m.rx}.${m.rz}.kt1b${vq}`),
+            ]).then(([kt1rBuf, kt1bBuf]) => {
+              loadMs = performance.now() - tFetch0;
+              return openKtRegion(kt1rBuf, kt1bBuf, m.cut || 0);
+            });
             R.catch(() => {});
           }
           held.set(heldKey, R);
-          const piece = await meshCell(await R, m.cell, m.level, m.connected !== false);
+          const regionObj = await R;
+          const tDecode0 = performance.now();
+          const piece = await meshCell(regionObj, m.cell, m.level, m.connected !== false);
+          const decodeMs = performance.now() - tDecode0;
           G.postMessage(
-            { id: m.id, op: 'fine', rx: m.rx, rz: m.rz, version: m.version, cell: m.cell, level: m.level, piece, ms: performance.now() - t0 },
+            { id: m.id, op: 'fine', rx: m.rx, rz: m.rz, version: m.version, cell: m.cell, level: m.level, piece, loadMs, decodeMs, ms: performance.now() - t0 },
             [piece.q.buffer, piece.tint.buffer],
           );
           return;
         }
         if (m.op === 'body') {
-          const r = await fetch(`/bodies/${m.hash}.kt1d`);
+          const tFetch0 = performance.now();
+          const r = await fetch(`${BASE}bodies/${m.hash}.kt1d`);
           if (!r.ok) throw Error(`HTTP ${r.status} for ship ${m.hash}`);
-          const pieces = await meshBody(await openKt1d(await r.arrayBuffer()), m.connected !== false);
+          const bodyBuf = await r.arrayBuffer();
+          const loadMs = performance.now() - tFetch0;
+          const tDecode0 = performance.now();
+          const pieces = await meshBody(await openKt1d(bodyBuf), m.connected !== false);
+          const decodeMs = performance.now() - tDecode0;
           G.postMessage(
-            { id: m.id, op: 'body', pieces, ms: performance.now() - t0 },
+            { id: m.id, op: 'body', pieces, loadMs, decodeMs, ms: performance.now() - t0 },
             pieces.flatMap(({ piece }) => [piece.q.buffer, piece.tint.buffer]),
           );
           return;
@@ -1353,6 +1373,7 @@
 
     G.onmessage = e => {
       const m = e.data;
+      if (m.baseUrl) BASE = String(m.baseUrl).replace(/\/?$/, '/');
       if (m.port) {
         port = m.port;
         port.onmessage = x => {

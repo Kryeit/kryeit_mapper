@@ -1263,3 +1263,159 @@
     min-height: 2.6em;
   }
 }
+
+/* Settings notice & disabled state */
+.bm-ui-root .side-menu .switch-button.disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.bm-ui-root .side-menu .setting-notice {
+  font-size: 0.76em;
+  line-height: 1.3em;
+  color: var(--theme-fg-light);
+  padding: 0.15em 0.5em 0.45em;
+}
+
+/* Preview Tour Bottom-Center Floating HUD Pill */
+.bm-ui-root .kr-tour-hud {
+  position: fixed;
+  bottom: 2.9em;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4em;
+  padding: 0.55em 0.8em;
+  background-color: var(--theme-bg-translucent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--theme-bg-light);
+  border-radius: 0.55em;
+  filter: var(--theme-shadow);
+  color: var(--theme-fg);
+  z-index: 28;
+  max-width: calc(100vw - 6.5em);
+  font-size: 0.85em;
+}
+.bm-ui-root .kr-tour-hud.hidden {
+  display: none;
+}
+.bm-ui-root .kr-tour-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.55em 0.85em;
+}
+.bm-ui-root .kr-tour-meta {
+  min-width: 10.5em;
+  line-height: 1.25em;
+}
+.bm-ui-root .kr-tour-title {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.bm-ui-root .kr-tour-sub {
+  font-size: 0.82em;
+  color: var(--theme-fg-light);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 22em;
+}
+.bm-ui-root .kr-tour-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+}
+.bm-ui-root .kr-tour-btn {
+  cursor: pointer;
+  padding: 0.32em 0.6em;
+  border-radius: 0.3em;
+  background-color: var(--theme-bg-hover);
+  border: 1px solid var(--theme-bg-light);
+  font-size: 0.9em;
+  line-height: 1.2em;
+  user-select: none;
+}
+.bm-ui-root .kr-tour-btn:hover:not(:disabled) {
+  background-color: var(--theme-bg-light);
+}
+.bm-ui-root .kr-tour-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.bm-ui-root .kr-tour-btn.primary {
+  background-color: var(--theme-switch-button-on);
+  border-color: transparent;
+  color: #ffffff;
+}
+.bm-ui-root .kr-tour-exp {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  padding: 0.25em 0.5em;
+  border-radius: 0.3em;
+  background-color: var(--theme-bg-hover);
+  border: 1px solid var(--theme-bg-light);
+  font-size: 0.86em;
+  user-select: none;
+}
+.bm-ui-root .kr-tour-exp:hover {
+  background-color: var(--theme-bg-light);
+}
+.bm-ui-root .kr-tour-switch {
+  width: 1.8em;
+  height: 0.95em;
+  border-radius: 1em;
+  background-color: var(--theme-bg-light);
+  position: relative;
+  flex-shrink: 0;
+  transition: background-color 0.2s;
+}
+.bm-ui-root .kr-tour-switch::after {
+  content: "";
+  position: absolute;
+  top: 0.125em;
+  left: 0.125em;
+  width: 0.7em;
+  height: 0.7em;
+  border-radius: 50%;
+  background-color: var(--theme-bg);
+  transition: left 0.2s;
+}
+.bm-ui-root .kr-tour-switch.on {
+  background-color: var(--theme-switch-button-on);
+}
+.bm-ui-root .kr-tour-switch.on::after {
+  left: 0.975em;
+}
+.bm-ui-root .kr-tour-progress {
+  width: 100%;
+  height: 2px;
+  background-color: var(--theme-bg-light);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.bm-ui-root .kr-tour-progress-fill {
+  height: 100%;
+  width: 0%;
+  background-color: var(--theme-accent);
+  transition: width 0.08s linear;
+}
+
+@media (max-width: 575.98px) {
+  .bm-ui-root .kr-tour-hud {
+    left: 0.5em;
+    right: 3.8em;
+    bottom: 3.1em;
+    transform: none;
+    max-width: calc(100vw - 4.3em);
+    font-size: 0.76em;
+    padding: 0.45em 0.55em;
+  }
+  .bm-ui-root .kr-tour-sub {
+    max-width: 100%;
+  }
+}
