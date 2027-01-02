@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll GHCR every 2 minutes for kryeit-mapper preview updates
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+RandomizedDelaySec=10s
+Unit=kryeit-mapper-preview-update.service
+
+[Install]
+WantedBy=timers.target
