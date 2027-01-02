@@ -23,6 +23,8 @@
    - Serves packed regions lazily from disk with bounded caching, parses BlueMap `world.conf` marker sets, and pushes real-time `region_updated` events over SSE.
 3. **Zero-Three.js WebGL2 Worker Renderer (`web/webgl-renderer.js`, `web/workers/`):**
    - Offloads asset decoding, texture atlas building, `KT1r`/`KT1f`/`KT1b` unpacking, waterlogging/transparency face culling, Create connected-texture (CTM) evaluation, and quad meshing to dedicated Web Workers.
+   - Fetches every tile file once (`web/tile-files.js`) and hands it to whichever worker needs it. Far views are fetched ahead, full regions nearest first.
+   - Tile addresses carry the region's version and pack time (`?v=<version>-<updatedAtMs>`). The server lets browsers keep the current one (`immutable`) and answers any other address with `no-cache`, so a repacked region is always fetched again.
    - Streams `KT1r` around the camera and `KT1f` for the surrounding horizon so GPU memory and draw calls stay bounded across 10,000+ regions.
 4. **Extensible BlueMap-Based UI (`web/ui/`):**
    - Mirrors BlueMap's familiar UX (MIT-attributed) through a decoupled `MapEngineAdapter` and `window.KryeitMapUI` plugin registry for drop-in panels, control-bar items, marker providers, settings, status widgets, and context-menu actions.

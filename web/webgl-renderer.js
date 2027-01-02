@@ -6,6 +6,7 @@
    buffer swaps on SSE region_updated events. */
 
 import { BASE_URL, appUrl } from './base-url.js';
+import { TileFiles } from './tile-files.js';
 
 const VS = `#version 300 es
 precision highp float;
@@ -334,6 +335,9 @@ const BODY_SHOW = 4, BODY_LOAD = 12; // size on screen in pixels: drawn from, me
 const BODY_KEEP = 96e6; // bytes of ship meshes kept on the GPU
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
+/** Names the exact file of a region in its address, so the browser may keep it for good. */
+const fileTag = (version, updatedAtMs) => (updatedAtMs ? `${version}-${updatedAtMs}` : `${version}`);
+
 export class TerrainRenderer {
   constructor(canvas, opts = {}) {
     this.cv = canvas;
@@ -351,6 +355,7 @@ export class TerrainRenderer {
     this.bodyMeshes = new Map(); // content hash -> mesh, shared by equal ships
     this.farBytes = 0;
     this.errorCounts = { webgl: 0, worker: 0, fetch: 0 };
+    this.files = new TileFiles(BASE_URL, () => this.pump(), (...a) => this.onFileError(...a));
 
     let why = '';
     const note = e => { why = e.statusMessage || why; };
@@ -785,6 +790,7 @@ export class TerrainRenderer {
     this.gen++;
     for (const w of this.workers) w.terminate();
     this.workers = [];
+    this.files.clear();
     clearTimeout(this.restTimer);
     for (const r of this.regions.values()) {
       for (const l in r.far) this.dropPiece(r.far[l]);
@@ -815,6 +821,7 @@ export class TerrainRenderer {
         z: rz,
         key,
         version: item.version ?? 1,
+        tag: fileTag(item.version ?? 1, item.updatedAtMs),
         st: 0,
         far: null,
         cells: null,
@@ -832,19 +839,20 @@ export class TerrainRenderer {
     this.emitStatus();
   }
 
-  /** Real-time SSE update: keeps old GPU buffers visible while re-fetching & meshing ?v=version off-thread. */
-  updateRegion(rx, rz, version) {
+  /** Real-time SSE update: keeps old GPU buffers visible while the new version loads & meshes off-thread. */
+  updateRegion(rx, rz, version, updatedAtMs) {
     const k = `${rx},${rz}`;
     let r = this.regions.get(k);
     if (!r) {
       r = {
-        x: rx, z: rz, key: k, version, st: 0, far: null, cells: null,
+        x: rx, z: rz, key: k, version, tag: fileTag(version, updatedAtMs), st: 0, far: null, cells: null,
         lo: -64, hi: 320, empty: false, gone: false, meta: { rx, rz, version },
       };
       this.regions.set(k, r);
       if (this.stat) this.stat.total++;
     } else {
       r.version = version;
+      r.tag = fileTag(version, updatedAtMs);
       r.gone = false;
       r.pendingRough = false;
       if (r.cells) {
@@ -857,14 +865,14 @@ export class TerrainRenderer {
       }
     }
     // Kick off fresh rough fetch immediately; old buffers stay active until atomic swap in onWorkerDone.
-    const idleW = this.workers.find(w => w.idle) || this.workers[0];
-    if (idleW) {
+    // A region that isn't loaded is picked up by pump() once it is near enough.
+    if (r.st) {
       r.pendingRough = true;
-      this.sendRough(idleW, r);
+      this.files.loadRough(r);
     } else {
-      r.st = 0;
-      this.pump();
+      this.scan = null;
     }
+    this.pump();
     this.touch();
   }
 
@@ -876,19 +884,35 @@ export class TerrainRenderer {
     return id;
   }
 
-  sendRough(w, r) {
+  onFileError(r, error, rough) {
+    this.errorCounts.fetch++;
+    console.warn('[Renderer] Region not loaded:', error.message);
+    if (!rough) return;
+    const s = this.stat;
+    if (r.st !== 2) { r.st = 2; if (s) s.done++; }
+    r.pendingRough = false;
+    r.gone = true;
+    if (s) s.failed++;
+    this.touch();
+    this.emitStatus();
+  }
+
+  sendRough(w, { r, files, loadMs }) {
     r.st = r.st === 2 ? 2 : 1;
-    this.sendJob(w, { r, version: r.version }, { op: 'rough', rx: r.x, rz: r.z, version: r.version, cut: this.cut });
+    this.sendJob(w, { r, tag: r.tag, version: r.version, loadMs }, {
+      op: 'rough', rx: r.x, rz: r.z, version: r.version, cut: this.cut, files,
+    });
   }
 
   sendFine(w, { r, o, L }) {
     o.busy |= 1 << L;
-    const heldKey = `${r.x},${r.z}@${r.version}`;
+    const heldKey = `${r.x},${r.z}@${r.tag}`;
+    const { files, loadMs } = this.files.takeFull(r);
     const idx = w.held.indexOf(heldKey);
     if (idx >= 0) w.held.splice(idx, 1);
     else if (w.held.length >= HELD) w.held.shift();
     w.held.push(heldKey);
-    this.sendJob(w, { r, o, L, version: r.version }, {
+    this.sendJob(w, { r, o, L, tag: r.tag, version: r.version, loadMs }, {
       op: 'fine',
       key: heldKey,
       rx: r.x,
@@ -898,6 +922,7 @@ export class TerrainRenderer {
       level: L,
       cut: this.cut,
       connected: this.connectedTextures,
+      files,
     });
   }
 
@@ -967,7 +992,7 @@ export class TerrainRenderer {
     if (largeWorld) this.evictFarRegions(c.x, c.z, farRadius);
     const want = this.want.filter(o => !o.r.gone && (!o.o.lv[o.L] || o.o.lv[o.L].stale) && !((o.o.busy >> o.L) & 1));
     const nextScan = () => {
-      if (largeWorld && this.loadedRegions.size >= this.maxLoadedRough) return null;
+      if (largeWorld && this.loadedRegions.size + this.files.roughCount >= this.maxLoadedRough) return null;
       const s = this.scan;
       if (!s || Math.hypot(s.x - c.x, s.z - c.z) > 256) {
         const candidates = [];
@@ -989,11 +1014,20 @@ export class TerrainRenderer {
       }
       return null;
     };
+    while (this.files.roughRoom) {
+      const r = nextScan();
+      if (!r) break;
+      r.st = 1;
+      this.files.loadRough(r);
+    }
+    const isOpen = (w, r) => w.held.includes(`${r.x},${r.z}@${r.tag}`);
+    this.files.wantFull(want, r => this.workers.some(w => isOpen(w, r)));
     const nextCell = w => {
       let b = -1, bp = 1e9;
       for (let i = 0; i < want.length && want[i].p < bp; i++) {
         const { r, p } = want[i];
-        const has = w.held.includes(`${r.x},${r.z}@${r.version}`);
+        const has = isOpen(w, r);
+        if (!has && !this.files.hasFull(r)) continue;
         const k = p + (has ? 0 : 96);
         if (k < bp) { bp = k; b = i; }
       }
@@ -1003,10 +1037,10 @@ export class TerrainRenderer {
       for (const w of this.workers) {
         if (w.jobs.size > deep) continue;
         const o = w.near && nextCell(w);
-        const r = !o && nextScan();
-        const n = o || (!r && nextCell(w));
+        const f = !o && this.files.nextRough();
+        const n = o || (!f && nextCell(w));
         if (n) this.sendFine(w, n);
-        else if (r) this.sendRough(w, r);
+        else if (f) this.sendRough(w, f);
       }
     }
   }
@@ -1053,7 +1087,7 @@ export class TerrainRenderer {
       this.pump();
       return;
     }
-    const { r, o, L, version } = j;
+    const { r, o, L, tag, version } = j;
     const s = this.stat;
 
     if (o) o.busy &= ~(1 << L);
@@ -1071,11 +1105,11 @@ export class TerrainRenderer {
     }
 
     if (this.opt.onTelemetrySample) {
-      this.opt.onTelemetrySample({ op: m.op, loadMs: m.loadMs, decodeMs: m.decodeMs });
+      this.opt.onTelemetrySample({ op: m.op, loadMs: j.loadMs ?? null, decodeMs: m.decodeMs });
     }
 
     // Discard superseded results if a newer SSE version arrived while in flight
-    if (version !== r.version) {
+    if (tag !== r.tag) {
       this.pump();
       return;
     }

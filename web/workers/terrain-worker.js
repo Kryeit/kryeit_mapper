@@ -1125,11 +1125,7 @@
     return mesh(targetGrid, level, x, x + g, z, z + g, false, R.kt1b);
   }
 
-  async function fetchBinary(url) {
-    const r = await fetch(url, { cache: 'no-store' });
-    if (!r.ok) throw Error(`HTTP ${r.status} for ${url}`);
-    return await r.arrayBuffer();
-  }
+  const readFiles = files => Promise.all(files.map(f => f.arrayBuffer()));
 
   /* ── Moving Bodies (KT1d: one ship in its own block space) ── */
   const KT_BODY = 0x6431544b; // "KT1d" LE
@@ -1219,14 +1215,8 @@
       const t0 = performance.now();
       try {
         if (m.drop) { held.clear(); return; }
-        const vq = m.version !== undefined ? `?v=${m.version}` : '';
         if (m.op === 'rough') {
-          const tFetch0 = performance.now();
-          const [kt1fBuf, kt1bBuf] = await Promise.all([
-            fetchBinary(`${BASE}tiles/${m.rx}.${m.rz}.kt1f${vq}`),
-            fetchBinary(`${BASE}biomes/${m.rx}.${m.rz}.kt1b${vq}`),
-          ]);
-          const loadMs = performance.now() - tFetch0;
+          const [kt1fBuf, kt1bBuf] = await readFiles(m.files);
           const tDecode0 = performance.now();
           const R = await openKtRegion(kt1fBuf, kt1bBuf, m.cut || 0);
           const levels = {};
@@ -1240,26 +1230,18 @@
           }
           const decodeMs = performance.now() - tDecode0;
           G.postMessage(
-            { id: m.id, op: 'rough', rx: m.rx, rz: m.rz, version: m.version, levels, chunks: R.chunks, bad: R.bad, finds: R.finds, loadMs, decodeMs, ms: performance.now() - t0 },
+            { id: m.id, op: 'rough', rx: m.rx, rz: m.rz, version: m.version, levels, chunks: R.chunks, bad: R.bad, finds: R.finds, decodeMs, ms: performance.now() - t0 },
             transfers,
           );
           return;
         }
         if (m.op === 'fine') {
-          const heldKey = `${m.rx},${m.rz}@${m.version || 0}`;
+          const heldKey = m.key;
           let R = held.get(heldKey);
           held.delete(heldKey);
-          let loadMs = null;
           if (!R) {
             if (held.size >= KEEP) held.delete(held.keys().next().value);
-            const tFetch0 = performance.now();
-            R = Promise.all([
-              fetchBinary(`${BASE}tiles/${m.rx}.${m.rz}.kt1r${vq}`),
-              fetchBinary(`${BASE}biomes/${m.rx}.${m.rz}.kt1b${vq}`),
-            ]).then(([kt1rBuf, kt1bBuf]) => {
-              loadMs = performance.now() - tFetch0;
-              return openKtRegion(kt1rBuf, kt1bBuf, m.cut || 0);
-            });
+            R = readFiles(m.files).then(([kt1rBuf, kt1bBuf]) => openKtRegion(kt1rBuf, kt1bBuf, m.cut || 0));
             R.catch(() => {});
           }
           held.set(heldKey, R);
@@ -1268,7 +1250,7 @@
           const piece = await meshCell(regionObj, m.cell, m.level, m.connected !== false);
           const decodeMs = performance.now() - tDecode0;
           G.postMessage(
-            { id: m.id, op: 'fine', rx: m.rx, rz: m.rz, version: m.version, cell: m.cell, level: m.level, piece, loadMs, decodeMs, ms: performance.now() - t0 },
+            { id: m.id, op: 'fine', rx: m.rx, rz: m.rz, version: m.version, cell: m.cell, level: m.level, piece, decodeMs, ms: performance.now() - t0 },
             [piece.q.buffer, piece.tint.buffer],
           );
           return;

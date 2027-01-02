@@ -16,8 +16,9 @@ use kryeit_mapper::live::LiveConfig;
 use kryeit_mapper::markers::WorldConf;
 use kryeit_mapper::packer::{pack_region_file, PackMetrics};
 use kryeit_mapper::server::{
-    load_region_catalog, normalize_base_path, now_millis, parse_region_key, save_packed_region,
-    save_regions_index, serve_blocking, RegionSummary, ServerConfig, ServerState,
+    load_region_catalog, modified_millis, normalize_base_path, now_millis, parse_region_key,
+    save_packed_region, save_regions_index, serve_blocking, RegionSummary, ServerConfig,
+    ServerState,
 };
 
 #[derive(Debug, Parser)]
@@ -303,7 +304,7 @@ fn try_load_existing_up_to_date(
         kt1f_bytes: mf.len() as usize,
         kt1b_bytes: mb.len() as usize,
         version: 1,
-        updated_at_ms: now_millis(),
+        updated_at_ms: modified_millis(&p_r),
     })
 }
 
