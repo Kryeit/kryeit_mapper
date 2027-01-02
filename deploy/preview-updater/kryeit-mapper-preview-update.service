@@ -1,0 +1,11 @@
+[Unit]
+Description=Auto-update kryeit-mapper preview container from GHCR
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=15
+IOSchedulingClass=idle
+ExecStart=/usr/local/bin/kryeit-mapper-preview-update.sh
